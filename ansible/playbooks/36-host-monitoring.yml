@@ -1,0 +1,14 @@
+---
+# Standalone-host metrics (task #87.1): node-exporter (+ SMART on physical hosts) on
+# the non-cluster Ubuntu hosts in inventory group host_monitoring. Scraped by the
+# Prometheus job fleet-node (values-prometheus.yml.j2) over each host's tailnet IP
+# (main.yml: host_monitoring_targets); alerts = generic Node*/hardware rules + the
+# fleet-node group. Add a host: inventory group + host_monitoring_targets, then
+#   make host-monitoring && ansible-playbook ansible/playbooks/04-deploy-monitoring.yml --tags prometheus
+- name: Standalone host node-exporter
+  hosts: host_monitoring
+  become: true
+  gather_facts: true
+  gather_subset: [min, virtual]
+  roles:
+    - role: ../roles/host-monitoring

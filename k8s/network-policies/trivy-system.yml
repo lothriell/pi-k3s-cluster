@@ -1,0 +1,39 @@
+# NetworkPolicy: trivy-system namespace
+#
+# Trivy Operator exposes Prometheus metrics on pod port 8080.
+# Trivy Server (ClientServer mode) listens on pod port 4954 for scan jobs.
+# Scan job pods run in this namespace and query the server over HTTP.
+# Prometheus (monitoring ns) scrapes the operator endpoint on 8080.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: trivy-system-allowed-ingress
+  namespace: trivy-system
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    # Prometheus scrapes operator metrics on pod port 8080
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8080
+    # Scan job pods → Trivy server on port 4954 (intra-namespace).
+    # ipBlock = pod CIDR: scan jobs connect <1 s after start and lose the
+    # kube-router ipset race (podSelector match needs the new pod IP in a
+    # KUBE-SRC-* ipset first; CIDR rules are programmed at install). Removed
+    # at DR-3 (2026-08-30), back 2026-12-10 after ~220 "connection refused"
+    # Forgejo scan failures in 3 h from minisforum-c. Trade-off: any pod can
+    # reach :4954 — it only serves vuln-DB lookups. See feedback_kube_router_race.
+    - from:
+        - podSelector: {}
+        - ipBlock:
+            cidr: 10.42.0.0/16
+      ports:
+        - protocol: TCP
+          port: 4954

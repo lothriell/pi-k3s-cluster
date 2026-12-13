@@ -1,0 +1,124 @@
+# =============================================================================
+# Grafana MCP server -- read-only cluster observability tools for Open WebUI
+# =============================================================================
+# 2026-12-08. Official grafana/mcp-grafana, streamable-http on :8000, cluster-
+# internal only (no Ingress). Open WebUI connects to
+#   http://mcp-grafana.open-webui.svc.cluster.local:8000/mcp
+# and the model gets Prometheus/Loki queries, dashboards, alert rules, etc.
+#
+# Read-only by design: --disable-write removes every write tool, AND the Grafana
+# service account (`mcp-grafana`) has the Viewer role, so Grafana itself refuses
+# writes even if a tool slipped through. Web search feeds untrusted text into the
+# same model — tools that can change things must never sit next to it.
+#
+# Caller auth: none (no --server-auth-token); the only path in is the NetworkPolicy
+# `mcp-grafana-from-open-webui` (open-webui pod -> :8000). The server logs one
+# "security error" line at start about the non-loopback bind — expected.
+#
+# Deploy: make grafana-mcp (playbook 41: Secret `grafana-mcp` from vault
+# `grafana_mcp_token`, then this file + netpols). Image bumps: release-watcher
+# images.map (grafana/mcp-grafana GitHub releases).
+# =============================================================================
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-grafana
+  namespace: open-webui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-grafana
+  template:
+    metadata:
+      labels:
+        app: mcp-grafana
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcp-grafana
+          image: docker.io/grafana/mcp-grafana:2.7.0
+          args:
+            - --transport=streamable-http
+            - --address=0.0.0.0:8000
+            # probes hit a separate, unwrapped listener (Host validation on :8000)
+            - --healthz-address=0.0.0.0:8001
+            - --allowed-hosts=mcp-grafana.open-webui.svc.cluster.local:8000,mcp-grafana.open-webui.svc:8000,mcp-grafana:8000
+            - --disable-write
+            # Only what this cluster has (Prometheus, Loki, alert rules, dashboards).
+            # The default set is 64 tools (oncall, tempo, pyroscope, incidents, the raw
+            # grafana_api_request, rendering, docs…) — every schema costs local-model
+            # context and grafana_api_request is an unscoped API caller. Dashboards,
+            # search and annotations dropped too: 27 tools = ~43k chars (~11k tokens of
+            # the 32k window); answers come from PromQL/LogQL, not panels.
+            - --enabled-tools=datasource,prometheus,loki,alerting
+            - --log-tool-calls
+          env:
+            - name: GRAFANA_URL
+              value: "http://grafana.monitoring.svc.cluster.local"
+            - name: GRAFANA_SERVICE_ACCOUNT_TOKEN_FILE
+              value: /secrets/token
+            - name: GRAFANA_ORG_ID
+              value: "1"
+            # anonymous usage stats are on by default — off, like Open WebUI telemetry
+            - name: DO_NOT_TRACK
+              value: "1"
+          ports:
+            - name: mcp
+              containerPort: 8000
+            - name: healthz
+              containerPort: 8001
+          readinessProbe:
+            httpGet: {path: /healthz, port: healthz}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: healthz}
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: token
+              mountPath: /secrets
+              readOnly: true
+      volumes:
+        - name: token
+          secret:
+            secretName: grafana-mcp
+            items:
+              - key: token
+                path: token
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-grafana
+  namespace: open-webui
+spec:
+  selector:
+    app: mcp-grafana
+  ports:
+    - name: mcp
+      port: 8000
+      targetPort: 8000

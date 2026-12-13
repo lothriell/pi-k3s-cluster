@@ -1,0 +1,60 @@
+---
+# Remove the unused LXD snap that Ubuntu 24.04 cloud images ship (2026-12-03).
+#
+# Wazuh flagged CVE-2025-54289 (CVSS 8.1, LXD operations-API WebSocket hijack → privilege
+# escalation; affects LXD 4.0.0–5.21.3 and 6.1–6.4) on the three AMP game VMs. The 5.0 LTS
+# track they follow has no release outside that range, and nothing there uses LXD (0
+# instances, daemon only ever socket-activated). Removing it beats a 5.0 → 6 track jump.
+# `lxd-installer` goes too: its socket re-installs the snap the first time anyone runs `lxc`.
+#
+# Safety: refuses to touch a host that has LXD instances, checked on disk so the daemon is
+# not socket-activated by the check itself. Idempotent; re-install = `snap install lxd`.
+#
+#   make remove-lxd                       # game_servers (default)
+#   make remove-lxd HOSTS=<host|group>    # any other Ubuntu host with the snap
+- name: Remove unused LXD (snap + lxd-installer)
+  hosts: "{{ lxd_remove_hosts | default('game_servers') }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Is the lxd snap installed?
+      ansible.builtin.command: snap list lxd
+      register: lxd_snap
+      changed_when: false
+      failed_when: false
+
+    - name: Count LXD instances on disk (containers + VMs)
+      ansible.builtin.shell: |
+        set -o pipefail
+        for d in /var/snap/lxd/common/lxd/containers /var/snap/lxd/common/lxd/virtual-machines; do
+          [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1
+        done | wc -l
+      args:
+        executable: /bin/bash
+      register: lxd_instances
+      changed_when: false
+      when: lxd_snap.rc == 0
+
+    - name: Refuse when LXD has instances
+      ansible.builtin.assert:
+        that: lxd_instances.stdout | int == 0
+        fail_msg: "{{ inventory_hostname }} has {{ lxd_instances.stdout }} LXD instance(s) — not removing; handle by hand."
+        quiet: true
+      when: lxd_snap.rc == 0
+
+    - name: Remove the lxd snap (purge — no instances, nothing to keep)
+      ansible.builtin.command: snap remove --purge lxd
+      when: lxd_snap.rc == 0
+      changed_when: true
+
+    - name: Remove lxd-installer (re-installs the snap on first `lxc` call)
+      ansible.builtin.apt:
+        name: lxd-installer
+        state: absent
+        purge: true
+
+    - name: Remove the lxd group (unused once LXD is gone)
+      ansible.builtin.command: groupdel lxd
+      register: lxd_groupdel
+      changed_when: lxd_groupdel.rc == 0
+      failed_when: lxd_groupdel.rc not in [0, 6]   # 6 = group does not exist

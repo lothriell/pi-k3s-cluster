@@ -1,0 +1,82 @@
+---
+# K3s agent (worker) installation tasks
+
+- name: Ensure /etc/rancher/k3s exists
+  ansible.builtin.file:
+    path: /etc/rancher/k3s
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  tags: [k3s, config]
+
+# The join token must be fetched HERE (not relied on as a fact from the
+# server role) so that tag-limited runs like `--tags config` still render a
+# complete config.yaml. On 2026-07-26 the template below overwrote live agent
+# configs that carried server+token (added during the v1.36 upgrade per the
+# token-loss quirk) with a template that lacked them — all 4 agents restarted
+# into `Error: --server is required` and went NotReady simultaneously.
+- name: Fetch join token from first server (config.yaml needs it)
+  ansible.builtin.slurp:
+    src: /var/lib/rancher/k3s/server/node-token
+  delegate_to: "{{ groups['k3s_server'][0] }}"
+  register: k3s_join_token_slurp
+  tags: [k3s, config]
+
+- name: Deploy K3s agent config.yaml (join config + kubelet image-gc tuning)
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: /etc/rancher/k3s/config.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  vars:
+    k3s_join_token: "{{ k3s_join_token_slurp.content | b64decode | trim }}"
+  notify: restart k3s-agent
+  tags: [k3s, config]
+
+- name: Check if K3s agent is already installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/k3s
+  register: k3s_agent_binary
+
+- name: Download and install K3s in agent mode joining the HA control plane
+  ansible.builtin.shell: |
+    curl -sfL https://get.k3s.io | \
+      INSTALL_K3S_VERSION="{{ k3s_version }}" \
+      K3S_URL="{{ k3s_api_url }}" \
+      K3S_TOKEN="{{ hostvars[groups['k3s_server'][0]]['k3s_node_token'] }}" \
+      sh -s - agent
+  args:
+    creates: /usr/local/bin/k3s
+  when: not k3s_agent_binary.stat.exists
+  notify: restart k3s-agent
+  tags: [k3s, install]
+
+- name: Ensure K3s agent service is enabled and running
+  ansible.builtin.systemd:
+    name: k3s-agent
+    enabled: true
+    state: started
+    daemon_reload: true
+  tags: [k3s, service]
+
+- name: Wait for K3s agent service to be active
+  ansible.builtin.systemd:
+    name: k3s-agent
+  register: k3s_agent_status
+  retries: 15
+  delay: 10
+  until: k3s_agent_status.status.ActiveState == "active"
+  tags: [k3s]
+
+- name: Verify this node has joined the cluster
+  ansible.builtin.command: >
+    k3s kubectl get node {{ inventory_hostname }}
+  register: node_joined
+  retries: 15
+  delay: 10
+  until: node_joined.rc == 0
+  changed_when: false
+  delegate_to: "{{ groups['k3s_server'][0] }}"
+  tags: [k3s, verify]

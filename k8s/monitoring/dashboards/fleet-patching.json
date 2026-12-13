@@ -1,0 +1,1951 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "name": "Reboots",
+        "enable": true,
+        "iconColor": "#ff9830",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "PBFA97CFB590B2093"
+        },
+        "expr": "changes(node_boot_time_seconds{job=~\"node-exporter|fleet-node|pve-node\"}[2m]) > 0",
+        "step": "60s",
+        "titleFormat": "reboot",
+        "textFormat": "{{instance}}",
+        "useValueForTime": false
+      }
+    ]
+  },
+  "description": "Live progress of the patch playbooks (80/81) via the fleet_patch_progress Ansible callback → Pushgateway, plus machine state from node-exporter / kube-state-metrics / Longhorn.",
+  "editable": true,
+  "graphTooltip": 1,
+  "links": [],
+  "liveNow": false,
+  "refresh": "10s",
+  "schemaVersion": 39,
+  "tags": [
+    "fleet",
+    "patching",
+    "upgrades"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "5s",
+      "10s",
+      "30s",
+      "1m",
+      "5m"
+    ]
+  },
+  "timezone": "browser",
+  "title": "Fleet Patching",
+  "uid": "fleet-patching",
+  "version": 1,
+  "weekStart": "",
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Current run",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Run",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 4,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "max(fleet_patch_run_status)",
+          "instant": true,
+          "format": "time_series",
+          "legendFormat": "__auto"
+        }
+      ],
+      "description": "Status of the latest patch run (playbook 80 / 81). Stays on the last result until the next run.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "RUNNING",
+                  "color": "#3274d9",
+                  "index": 0
+                },
+                "1": {
+                  "text": "SUCCESS",
+                  "color": "#37872d",
+                  "index": 1
+                },
+                "2": {
+                  "text": "FAILED",
+                  "color": "#e02f44",
+                  "index": 2
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "NO RUN YET",
+                  "color": "#3d4451",
+                  "index": 3
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#5794f2",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Phase",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 1,
+        "w": 7,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "max by (phase) (fleet_patch_phase_info)",
+          "instant": true,
+          "format": "table",
+          "legendFormat": "__auto"
+        }
+      ],
+      "description": "Play the run is in (or finished).",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#5794f2",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^phase$/",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Elapsed",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 11,
+        "y": 1,
+        "w": 3,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "((max(fleet_patch_run_end_timestamp_seconds) > 0) or on() vector(time())) - on() max(fleet_patch_run_start_timestamp_seconds)",
+          "instant": true,
+          "format": "time_series",
+          "legendFormat": "__auto"
+        }
+      ],
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dtdurations",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#5794f2",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "gauge",
+      "title": "Progress",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 1,
+        "w": 3,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "100 * sum(fleet_patch_hosts{state=~\"done|offline\"}) / sum(fleet_patch_hosts)",
+          "instant": true
+        }
+      ],
+      "description": "Hosts finished (done, or offline and skipped) out of all hosts in the run.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#3274d9",
+                "value": null
+              },
+              {
+                "color": "#37872d",
+                "value": 100
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showThresholdMarkers": false,
+        "showThresholdLabels": false,
+        "sizing": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Last update",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 17,
+        "y": 1,
+        "w": 3,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "time() - max(push_time_seconds{job=\"fleet_patch\"})",
+          "instant": true,
+          "format": "time_series",
+          "legendFormat": "__auto"
+        }
+      ],
+      "description": "Seconds since the run last reported. A running run heartbeats every 30 s — if this grows while Run says RUNNING, the playbook died (Ctrl-C, controller asleep).",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#37872d",
+                "value": null
+              },
+              {
+                "color": "#fade2a",
+                "value": 120
+              },
+              {
+                "color": "#8e8e8e",
+                "value": 900
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "piechart",
+      "title": "Hosts by state",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 1,
+        "w": 4,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "fleet_patch_hosts > 0",
+          "instant": true,
+          "legendFormat": "{{state}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "none"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pending"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3d4451"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "queued"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#6e7c91"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "checking"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8ab8ff"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "warning players"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#b877d9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "updating"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3274d9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "draining"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#fade2a"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "rebooting"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#ff9830"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "storage sync"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#ca95e5"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "verifying"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#96d98d"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "done"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#37872d"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "failed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#e02f44"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "offline"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#646464"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "pieType": "donut",
+        "displayLabels": [
+          "value"
+        ],
+        "legend": {
+          "displayMode": "list",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single"
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Now on each machine",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 24,
+        "h": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "max by (host) (fleet_patch_host_step)",
+          "instant": true,
+          "format": "time_series",
+          "legendFormat": "{{host}}"
+        }
+      ],
+      "description": "What the patch run is doing on each machine right now — the step its current task belongs to (steps: ansible/plugins/callback/fleet_patch_steps.json). After the run: done / done · rebooted / done · reboot pending (LUKS passphrase) / failed / offline. Hover a machine in the table for the exact task.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "waiting",
+                  "color": "#3d4451",
+                  "index": 0
+                },
+                "1": {
+                  "text": "queued",
+                  "color": "#6e7c91",
+                  "index": 1
+                },
+                "2": {
+                  "text": "preparing",
+                  "color": "#8ab8ff",
+                  "index": 2
+                },
+                "3": {
+                  "text": "pre-flight checks",
+                  "color": "#8ab8ff",
+                  "index": 3
+                },
+                "4": {
+                  "text": "host config",
+                  "color": "#8ab8ff",
+                  "index": 4
+                },
+                "5": {
+                  "text": "Longhorn pre-flight",
+                  "color": "#ca95e5",
+                  "index": 5
+                },
+                "6": {
+                  "text": "updating Ansible",
+                  "color": "#5794f2",
+                  "index": 6
+                },
+                "7": {
+                  "text": "warning Valheim players",
+                  "color": "#b877d9",
+                  "index": 7
+                },
+                "8": {
+                  "text": "apt upgrade",
+                  "color": "#3274d9",
+                  "index": 8
+                },
+                "9": {
+                  "text": "pacman -Syu",
+                  "color": "#1f60c4",
+                  "index": 9
+                },
+                "10": {
+                  "text": "omarchy update",
+                  "color": "#1f60c4",
+                  "index": 10
+                },
+                "11": {
+                  "text": "brew upgrade",
+                  "color": "#5794f2",
+                  "index": 11
+                },
+                "12": {
+                  "text": "Wazuh agent",
+                  "color": "#3274d9",
+                  "index": 12
+                },
+                "13": {
+                  "text": "upgrading Tailscale",
+                  "color": "#2ca5a5",
+                  "index": 13
+                },
+                "14": {
+                  "text": "PVE release upgrade",
+                  "color": "#1f60c4",
+                  "index": 14
+                },
+                "15": {
+                  "text": "checking reboot need",
+                  "color": "#8ab8ff",
+                  "index": 15
+                },
+                "16": {
+                  "text": "silencing alerts",
+                  "color": "#f2cc0c",
+                  "index": 16
+                },
+                "17": {
+                  "text": "single-replica guard",
+                  "color": "#fade2a",
+                  "index": 17
+                },
+                "18": {
+                  "text": "draining node",
+                  "color": "#fade2a",
+                  "index": 18
+                },
+                "19": {
+                  "text": "shutting down VMs",
+                  "color": "#fade2a",
+                  "index": 19
+                },
+                "20": {
+                  "text": "rebooting",
+                  "color": "#ff9830",
+                  "index": 20
+                },
+                "21": {
+                  "text": "powering off",
+                  "color": "#fa6400",
+                  "index": 21
+                },
+                "22": {
+                  "text": "waiting to come back",
+                  "color": "#ffb357",
+                  "index": 22
+                },
+                "23": {
+                  "text": "uncordoning",
+                  "color": "#96d98d",
+                  "index": 23
+                },
+                "24": {
+                  "text": "Longhorn rebuild",
+                  "color": "#ca95e5",
+                  "index": 24
+                },
+                "25": {
+                  "text": "verifying",
+                  "color": "#96d98d",
+                  "index": 25
+                },
+                "26": {
+                  "text": "done",
+                  "color": "#37872d",
+                  "index": 26
+                },
+                "27": {
+                  "text": "done · rebooted",
+                  "color": "#56a64b",
+                  "index": 27
+                },
+                "28": {
+                  "text": "done · reboot pending",
+                  "color": "#c8a400",
+                  "index": 28
+                },
+                "29": {
+                  "text": "failed",
+                  "color": "#e02f44",
+                  "index": 29
+                },
+                "30": {
+                  "text": "offline",
+                  "color": "#646464",
+                  "index": 30
+                },
+                "31": {
+                  "text": "done · powered off",
+                  "color": "#73bf69",
+                  "index": 31
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#3d4451",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "no run yet"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value_and_name",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "text": {
+          "titleSize": 13,
+          "valueSize": 17
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "state-timeline",
+      "title": "Patch timeline",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 12
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "fleet_patch_host_state and on() (fleet_patch_run_status == 0 or (time() - fleet_patch_run_end_timestamp_seconds) < 900)",
+          "legendFormat": "{{host}}",
+          "interval": "15s"
+        }
+      ],
+      "description": "One row per machine: what the patch run was doing to it over time, drawn while a run is going and for 15 min after it ends. Hover for the state; the table below names the task.",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "pending",
+                  "color": "#3d4451",
+                  "index": 0
+                },
+                "1": {
+                  "text": "queued",
+                  "color": "#6e7c91",
+                  "index": 1
+                },
+                "2": {
+                  "text": "checking",
+                  "color": "#8ab8ff",
+                  "index": 2
+                },
+                "3": {
+                  "text": "warning players",
+                  "color": "#b877d9",
+                  "index": 3
+                },
+                "4": {
+                  "text": "updating",
+                  "color": "#3274d9",
+                  "index": 4
+                },
+                "5": {
+                  "text": "draining",
+                  "color": "#fade2a",
+                  "index": 5
+                },
+                "6": {
+                  "text": "rebooting",
+                  "color": "#ff9830",
+                  "index": 6
+                },
+                "7": {
+                  "text": "storage sync",
+                  "color": "#ca95e5",
+                  "index": 7
+                },
+                "8": {
+                  "text": "verifying",
+                  "color": "#96d98d",
+                  "index": 8
+                },
+                "9": {
+                  "text": "DONE",
+                  "color": "#37872d",
+                  "index": 9
+                },
+                "10": {
+                  "text": "FAILED",
+                  "color": "#e02f44",
+                  "index": 10
+                },
+                "11": {
+                  "text": "offline",
+                  "color": "#646464",
+                  "index": 11
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#3d4451"
+          },
+          "custom": {
+            "fillOpacity": 85,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "auto",
+        "alignValue": "center",
+        "rowHeight": 0.85,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "Machines",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 16,
+        "h": 12
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "max by (host) (fleet_patch_host_step)",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "B",
+          "expr": "max by (host, task) (fleet_patch_host_task_info)",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "C",
+          "expr": "max by (host, release) (label_replace(node_uname_info{job=~\"node-exporter|fleet-node|pve-node\"}, \"host\", \"$1\", \"instance\", \"(.*)\"))",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "D",
+          "expr": "max by (host) (label_replace(time() - node_boot_time_seconds{job=~\"node-exporter|fleet-node|pve-node\"}, \"host\", \"$1\", \"instance\", \"(.*)\"))",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "E",
+          "expr": "time() - max by (host) (fleet_patch_host_step_since_timestamp_seconds)",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "F",
+          "expr": "max by (host) (fleet_patch_host_changed_tasks)",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "G",
+          "expr": "max by (host) (label_replace(max by (node) (kube_node_status_condition{condition=\"Ready\",status=\"true\"}) + 2 * max by (node) (kube_node_spec_unschedulable), \"host\", \"$1\", \"node\", \"(.*)\"))",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "description": "Every machine Prometheus sees plus every host in the patch run. Kernel and uptime come from node-exporter, so a fresh reboot shows as a small uptime.",
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "host",
+            "mode": "outer"
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "host",
+                "Value #A",
+                "task",
+                "Value #E",
+                "release",
+                "Value #D",
+                "Value #G",
+                "Value #F"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "host": 0,
+              "Value #A": 1,
+              "Value #E": 2,
+              "task": 3,
+              "release": 4,
+              "Value #D": 5,
+              "Value #G": 6,
+              "Value #F": 7
+            },
+            "renameByName": {
+              "host": "Machine",
+              "Value #A": "Step",
+              "task": "Current task",
+              "Value #E": "In step",
+              "release": "Kernel",
+              "Value #D": "Uptime",
+              "Value #G": "K8s node",
+              "Value #F": "Changes"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Machine"
+              }
+            ]
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Step"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "waiting",
+                        "color": "#3d4451",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "queued",
+                        "color": "#6e7c91",
+                        "index": 1
+                      },
+                      "2": {
+                        "text": "preparing",
+                        "color": "#8ab8ff",
+                        "index": 2
+                      },
+                      "3": {
+                        "text": "pre-flight checks",
+                        "color": "#8ab8ff",
+                        "index": 3
+                      },
+                      "4": {
+                        "text": "host config",
+                        "color": "#8ab8ff",
+                        "index": 4
+                      },
+                      "5": {
+                        "text": "Longhorn pre-flight",
+                        "color": "#ca95e5",
+                        "index": 5
+                      },
+                      "6": {
+                        "text": "updating Ansible",
+                        "color": "#5794f2",
+                        "index": 6
+                      },
+                      "7": {
+                        "text": "warning Valheim players",
+                        "color": "#b877d9",
+                        "index": 7
+                      },
+                      "8": {
+                        "text": "apt upgrade",
+                        "color": "#3274d9",
+                        "index": 8
+                      },
+                      "9": {
+                        "text": "pacman -Syu",
+                        "color": "#1f60c4",
+                        "index": 9
+                      },
+                      "10": {
+                        "text": "omarchy update",
+                        "color": "#1f60c4",
+                        "index": 10
+                      },
+                      "11": {
+                        "text": "brew upgrade",
+                        "color": "#5794f2",
+                        "index": 11
+                      },
+                      "12": {
+                        "text": "Wazuh agent",
+                        "color": "#3274d9",
+                        "index": 12
+                      },
+                      "13": {
+                        "text": "upgrading Tailscale",
+                        "color": "#2ca5a5",
+                        "index": 13
+                      },
+                      "14": {
+                        "text": "PVE release upgrade",
+                        "color": "#1f60c4",
+                        "index": 14
+                      },
+                      "15": {
+                        "text": "checking reboot need",
+                        "color": "#8ab8ff",
+                        "index": 15
+                      },
+                      "16": {
+                        "text": "silencing alerts",
+                        "color": "#f2cc0c",
+                        "index": 16
+                      },
+                      "17": {
+                        "text": "single-replica guard",
+                        "color": "#fade2a",
+                        "index": 17
+                      },
+                      "18": {
+                        "text": "draining node",
+                        "color": "#fade2a",
+                        "index": 18
+                      },
+                      "19": {
+                        "text": "shutting down VMs",
+                        "color": "#fade2a",
+                        "index": 19
+                      },
+                      "20": {
+                        "text": "rebooting",
+                        "color": "#ff9830",
+                        "index": 20
+                      },
+                      "21": {
+                        "text": "powering off",
+                        "color": "#fa6400",
+                        "index": 21
+                      },
+                      "22": {
+                        "text": "waiting to come back",
+                        "color": "#ffb357",
+                        "index": 22
+                      },
+                      "23": {
+                        "text": "uncordoning",
+                        "color": "#96d98d",
+                        "index": 23
+                      },
+                      "24": {
+                        "text": "Longhorn rebuild",
+                        "color": "#ca95e5",
+                        "index": 24
+                      },
+                      "25": {
+                        "text": "verifying",
+                        "color": "#96d98d",
+                        "index": 25
+                      },
+                      "26": {
+                        "text": "done",
+                        "color": "#37872d",
+                        "index": 26
+                      },
+                      "27": {
+                        "text": "done · rebooted",
+                        "color": "#56a64b",
+                        "index": 27
+                      },
+                      "28": {
+                        "text": "done · reboot pending",
+                        "color": "#c8a400",
+                        "index": 28
+                      },
+                      "29": {
+                        "text": "failed",
+                        "color": "#e02f44",
+                        "index": 29
+                      },
+                      "30": {
+                        "text": "offline",
+                        "color": "#646464",
+                        "index": 30
+                      },
+                      "31": {
+                        "text": "done · powered off",
+                        "color": "#73bf69",
+                        "index": 31
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 170
+              },
+              {
+                "id": "noValue",
+                "value": "not in run"
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#2c3235",
+                      "value": null
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "In step"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Uptime"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#ff9830",
+                      "value": null
+                    },
+                    {
+                      "color": "#d8d9da",
+                      "value": 3600
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "K8s node"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "NotReady",
+                        "color": "#e02f44",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "Ready",
+                        "color": "#37872d",
+                        "index": 1
+                      },
+                      "2": {
+                        "text": "NotReady · cordoned",
+                        "color": "#e02f44",
+                        "index": 2
+                      },
+                      "3": {
+                        "text": "Ready · cordoned",
+                        "color": "#fade2a",
+                        "index": 3
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "noValue",
+                "value": "—"
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Changes"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Kernel"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Machine"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "Longhorn volumes healthy",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 24,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "count(max by (volume) (longhorn_volume_robustness) == 1) or vector(0)",
+          "instant": false,
+          "format": "time_series",
+          "legendFormat": "__auto"
+        }
+      ],
+      "description": "Volumes with all replicas healthy. Between nodes, the playbook waits until this is all of them.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#37872d",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Degraded",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 24,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "count(max by (volume) (longhorn_volume_robustness) == 2) or vector(0)",
+          "instant": false,
+          "format": "time_series",
+          "legendFormat": "__auto"
+        }
+      ],
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#37872d",
+                "value": null
+              },
+              {
+                "color": "#ff9830",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "bargauge",
+      "title": "Replica rebuilds",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 28,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "max by (pvc_namespace, pvc) (longhorn_engine_rebuild_progress)",
+          "instant": true,
+          "legendFormat": "{{pvc_namespace}}/{{pvc}}"
+        }
+      ],
+      "description": "Replicas being rebuilt after a node came back. Empty = nothing rebuilding.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "color": {
+            "mode": "continuous-BlPu"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#5794f2",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "top",
+        "sizing": "auto",
+        "minVizHeight": 14,
+        "maxVizHeight": 22,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "row",
+      "title": "Machines over time",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 15,
+      "type": "state-timeline",
+      "title": "Reachability (node-exporter up)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 37,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "max by (instance) (up{job=~\"node-exporter|fleet-node|pve-node\"})",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "description": "Gaps are reboots (or a host that went offline).",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "down",
+                  "color": "#e02f44",
+                  "index": 0
+                },
+                "1": {
+                  "text": "up",
+                  "color": "#37872d",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#646464"
+          },
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "never",
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
+      "id": 16,
+      "type": "state-timeline",
+      "title": "K3s nodes (Ready / cordoned)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 37,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "max by (node) (kube_node_status_condition{condition=\"Ready\",status=\"true\"}) + 2 * max by (node) (kube_node_spec_unschedulable)",
+          "legendFormat": "{{node}}"
+        }
+      ],
+      "description": "Drain = cordoned (yellow); reboot = NotReady (red).",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "NotReady",
+                  "color": "#e02f44",
+                  "index": 0
+                },
+                "1": {
+                  "text": "Ready",
+                  "color": "#37872d",
+                  "index": 1
+                },
+                "2": {
+                  "text": "NotReady · cordoned",
+                  "color": "#c4162a",
+                  "index": 2
+                },
+                "3": {
+                  "text": "cordoned",
+                  "color": "#fade2a",
+                  "index": 3
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#646464"
+          },
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "auto",
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
+      "id": 17,
+      "type": "state-timeline",
+      "title": "Kernel per machine",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 47,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "refId": "A",
+          "expr": "max by (instance, release) (node_uname_info{job=~\"node-exporter|fleet-node|pve-node\"})",
+          "legendFormat": "{{instance}} {{release}}"
+        }
+      ],
+      "description": "A new segment = the machine came back on a different kernel.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 70,
+            "lineWidth": 0
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": " "
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "never",
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    }
+  ]
+}

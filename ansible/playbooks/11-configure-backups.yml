@@ -1,0 +1,398 @@
+---
+# Playbook 11: Configure backups
+#
+# Phase 1 (local): etcd snapshots on the K3s server every 6h (retain 12) and
+#                  Longhorn recurring snapshots daily (retain 7) on critical
+#                  volumes only — monitoring PVCs are excluded because they
+#                  are high-churn derived data.
+# Phase 2 (offsite): etcd snapshots uploaded to Cloudflare R2 and Longhorn
+#                    daily backups to the same bucket (retain 30).
+#
+# Critical volumes (labelled with recurring-job-group.longhorn.io/critical):
+#   - eve-tracker/eve-tracker-data
+#   - eve-tracker-test/eve-tracker-data
+#   - gitea/gitea-shared-storage
+#   - forgejo/gitea-shared-storage          (chart is a Gitea fork; PVC name retained)
+#   - monitoring/grafana
+#   - open-webui/open-webui-data
+#   - vaultwarden/vaultwarden-data-vaultwarden-0
+#   - vaultwarden/vaultwarden-attachments-vaultwarden-0
+#
+# Usage: ansible-playbook ansible/playbooks/11-configure-backups.yml
+
+# ============================================================================
+# Play 1: K3s SQLite state backup via systemd timer + rclone → R2
+#
+# NOTE: K3s was installed without --cluster-init, so it uses SQLite (KINE)
+# as the datastore. The K3s etcd-snapshot flags do not apply. We instead
+# take a consistent SQLite .backup snapshot every 6h and ship it to R2.
+# When the cluster migrates to embedded etcd (prereq for HA, task #8),
+# this can be replaced with --etcd-s3 flags in the K3s config.
+# ============================================================================
+- name: Configure K3s SQLite state backup to R2
+  hosts: k3s_server
+  become: true
+  gather_facts: false
+
+  tasks:
+    # After task #8 (HA migration) this playbook is a no-op — embedded etcd
+    # replaces SQLite, and K3s's native --etcd-s3 flags should take over
+    # offsite snapshots. This short-circuit keeps `make backup` idempotent
+    # on both old and new clusters.
+    - name: Detect datastore mode (SQLite vs embedded etcd)
+      ansible.builtin.stat:
+        path: /var/lib/rancher/k3s/server/db/state.db
+      register: sqlite_db
+      tags: [always]
+
+    - name: Skip SQLite backup config on etcd clusters (HA)
+      ansible.builtin.meta: end_host
+      when: not sqlite_db.stat.exists
+
+    - name: Remove any leftover etcd-s3 config from earlier attempts
+      ansible.builtin.file:
+        path: /etc/rancher/k3s/config.yaml.d/10-backups.yaml
+        state: absent
+      tags: [backups, k3s-state]
+
+    - name: Install sqlite3 + rclone
+      ansible.builtin.apt:
+        name:
+          - sqlite3
+          - rclone
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      tags: [backups, k3s-state, packages]
+
+    - name: Ensure rclone config directory exists
+      ansible.builtin.file:
+        path: /etc/rancher/k3s-backup
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      tags: [backups, k3s-state]
+
+    - name: Deploy rclone R2 config
+      ansible.builtin.template:
+        src: rclone-r2.conf.j2
+        dest: /etc/rancher/k3s-backup/rclone.conf
+        owner: root
+        group: root
+        mode: "0600"
+      tags: [backups, k3s-state]
+
+    - name: Deploy SQLite backup script
+      ansible.builtin.template:
+        src: k3s-sqlite-backup.sh.j2
+        dest: /usr/local/bin/k3s-sqlite-backup.sh
+        owner: root
+        group: root
+        mode: "0755"
+      tags: [backups, k3s-state]
+
+    - name: Deploy systemd service unit
+      ansible.builtin.template:
+        src: k3s-sqlite-backup.service.j2
+        dest: /etc/systemd/system/k3s-sqlite-backup.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: backup_service_unit
+      tags: [backups, k3s-state]
+
+    - name: Deploy systemd timer unit
+      ansible.builtin.template:
+        src: k3s-sqlite-backup.timer.j2
+        dest: /etc/systemd/system/k3s-sqlite-backup.timer
+        owner: root
+        group: root
+        mode: "0644"
+      register: backup_timer_unit
+      tags: [backups, k3s-state]
+
+    - name: Reload systemd if unit files changed
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: backup_service_unit.changed or backup_timer_unit.changed
+      tags: [backups, k3s-state]
+
+    - name: Enable and start K3s SQLite backup timer
+      ansible.builtin.systemd:
+        name: k3s-sqlite-backup.timer
+        enabled: true
+        state: started
+      tags: [backups, k3s-state]
+
+    - name: Run first backup now to smoke-test the pipeline
+      ansible.builtin.command: systemctl start k3s-sqlite-backup.service
+      changed_when: false
+      tags: [backups, k3s-state, smoke-test]
+
+    - name: Wait for first backup to complete
+      ansible.builtin.command: systemctl is-active k3s-sqlite-backup.service
+      register: backup_active
+      retries: 30
+      delay: 5
+      until: backup_active.stdout == "inactive"
+      changed_when: false
+      failed_when: false
+      tags: [backups, k3s-state, smoke-test]
+
+    - name: Show last backup journal output
+      ansible.builtin.command: journalctl -u k3s-sqlite-backup.service -n 20 --no-pager
+      register: backup_journal
+      changed_when: false
+      tags: [backups, k3s-state, smoke-test]
+
+    - name: Display backup journal
+      ansible.builtin.debug:
+        var: backup_journal.stdout_lines
+      tags: [backups, k3s-state, smoke-test]
+
+# ============================================================================
+# Play 2: Longhorn backup target + recurring jobs (runs against the cluster)
+# ============================================================================
+- name: Configure Longhorn R2 backup target and recurring jobs
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+
+  vars:
+    # snap: false = keep nightly R2 backup (03:00, which snapshots internally)
+    # but skip the standalone 02:00 critical-snapshot job. Added 2026-07-26 for
+    # the eve volumes: with zone-spread replicas their writes are synchronous
+    # cross-site, and the doubled nightly I/O (02:00 snapshot + 03:00 backup)
+    # stalled the backends past their liveness budget (10 kills/night).
+    critical_pvcs:
+      - { namespace: eve-tracker, name: eve-tracker-data, snap: false }
+      - { namespace: eve-tracker-test, name: eve-tracker-data, snap: false }
+      - { namespace: gitea, name: gitea-shared-storage }
+      - { namespace: forgejo, name: gitea-shared-storage }
+      - { namespace: monitoring, name: grafana }
+      # Loki log store (added 2026-08-17): the 14 days of logs leading up to a
+      # disaster are exactly what post-mortems need — cluster regeneration
+      # can't replay them. Prometheus TSDB stays unenrolled (churn-heavy,
+      # low forensic value).
+      - { namespace: monitoring, name: storage-loki-0 }
+      - { namespace: open-webui, name: open-webui-data }
+      - { namespace: vaultwarden, name: vaultwarden-data-vaultwarden-0 }
+      - { namespace: vaultwarden, name: vaultwarden-attachments-vaultwarden-0 }
+      - { namespace: authentik,   name: data-authentik-postgresql-0 }
+      - { namespace: defectdojo,  name: data-defectdojo-pg-0 }   # official postgres since 2026-10-17 (was data-defectdojo-postgresql-0, bitnami)
+      - { namespace: defectdojo,  name: defectdojo-django-media }
+      # NetBox promoted out of eval scope (2026-10-17, user): DB + uploaded media.
+      - { namespace: netbox,      name: data-netbox-pg-0 }
+      - { namespace: netbox,      name: netbox-media }
+
+    # Disposable volumes deliberately run a SINGLE replica: regenerable data
+    # where a second copy is pure disk cost. Driver: the prometheus-server
+    # replica's snapshot chain reached 72G on-disk (45Gi volume) and filled
+    # x86-1 to NodeDiskFull (2026-08-23, fixed 2026-08-25 — replica dropped,
+    # data now on minisforum-c only). The longhorn-storage StorageClass still
+    # provisions numberOfReplicas=2 (storageClassName is immutable on the live
+    # PVC, so a dedicated 1-replica class can't be adopted without recreating
+    # it), hence this volume-level guard re-applied on every run. Longhorn
+    # removes the excess replica itself when spec drops below current count.
+    single_replica_pvcs:
+      - { namespace: monitoring, name: prometheus-server }
+
+  tasks:
+    - name: Create longhorn-system R2 credential secret
+      ansible.builtin.shell: |
+        kubectl create secret generic longhorn-r2-credentials \
+          --namespace longhorn-system \
+          --from-literal=AWS_ACCESS_KEY_ID='{{ r2_access_key_id }}' \
+          --from-literal=AWS_SECRET_ACCESS_KEY='{{ r2_secret_access_key }}' \
+          --from-literal=AWS_ENDPOINTS='{{ r2_endpoint_url }}' \
+          --dry-run=client -o yaml | kubectl apply -f -
+      changed_when: false
+      tags: [backups, longhorn]
+
+    # Longhorn v1.7+ uses the BackupTarget CRD (not the legacy backup-target
+    # Setting). The "default" BackupTarget is created on install with an
+    # empty URL; we patch it to point at R2.
+    - name: Configure default Longhorn BackupTarget to point at R2
+      ansible.builtin.command: >
+        kubectl -n longhorn-system patch backuptargets.longhorn.io/default
+        --type=merge
+        -p {{ ({"spec": {"backupTargetURL": "s3://" + r2_backup_bucket + "@auto/longhorn/", "credentialSecret": "longhorn-r2-credentials", "pollInterval": "1h0m0s"}} | to_json) | quote }}
+      changed_when: false
+      tags: [backups, longhorn]
+
+    # Tag the x86 Proxmox VMs (50Gi disks) with the "storage" Longhorn node
+    # tag so big replicas can be steered there. Pi nodes (32Gi eMMC) stay
+    # untagged → they can still host small volumes via the default
+    # StorageClass, but the longhorn-storage StorageClass below uses
+    # nodeSelector=storage to keep big volumes (Prometheus TSDB 20Gi,
+    # Loki 10Gi) off the Pis where they'd never fit. See the
+    # feedback_longhorn_storage memory.
+    - name: Tag x86 Longhorn nodes with 'storage' for big-volume replicas
+      ansible.builtin.command: >
+        kubectl -n longhorn-system patch node.longhorn.io/{{ item }}
+        --type=merge
+        -p {{ ({"spec": {"tags": ["storage"]}} | to_json) | quote }}
+      loop:
+        - k3s-x86-1
+        - k3s-x86-2
+      changed_when: false
+      tags: [backups, longhorn]
+
+    - name: Create longhorn-storage StorageClass (nodeSelector=storage)
+      ansible.builtin.shell: |
+        cat <<'EOF' | kubectl apply -f -
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: longhorn-storage
+        provisioner: driver.longhorn.io
+        allowVolumeExpansion: true
+        reclaimPolicy: Delete
+        volumeBindingMode: Immediate
+        parameters:
+          numberOfReplicas: "2"
+          staleReplicaTimeout: "30"
+          fromBackup: ""
+          fsType: "ext4"
+          dataLocality: "disabled"
+          nodeSelector: "storage"
+        EOF
+      changed_when: false
+      tags: [backups, longhorn]
+
+    - name: Apply critical-snapshot RecurringJob (daily, retain 7)
+      ansible.builtin.shell: |
+        cat <<'EOF' | kubectl apply -f -
+        apiVersion: longhorn.io/v1beta2
+        kind: RecurringJob
+        metadata:
+          name: critical-snapshot
+          namespace: longhorn-system
+        spec:
+          cron: "0 2 * * *"
+          task: snapshot
+          groups:
+            - critical-snap
+          retain: 7
+          concurrency: 2
+        EOF
+      changed_when: false
+      tags: [backups, longhorn]
+
+    - name: Apply critical-backup RecurringJob (daily, retain 30, to R2)
+      ansible.builtin.shell: |
+        cat <<'EOF' | kubectl apply -f -
+        apiVersion: longhorn.io/v1beta2
+        kind: RecurringJob
+        metadata:
+          name: critical-backup
+          namespace: longhorn-system
+        spec:
+          cron: "0 3 * * *"
+          task: backup
+          groups:
+            - critical
+          retain: 30
+          concurrency: 1
+        EOF
+      changed_when: false
+      tags: [backups, longhorn]
+
+    # Resolve PVC -> PV -> Longhorn volume CR name via PV.spec.csi.volumeHandle.
+    # For Longhorn CSI, volumeHandle is always the Longhorn volume CR's metadata.name.
+    # Restored volumes have PV name `restored-pv-XXX` but Longhorn volume name
+    # `restored-XXX` (different!), so PVC.spec.volumeName cannot be used directly.
+    - name: Look up Longhorn volume names for critical PVCs (via PV csi.volumeHandle)
+      ansible.builtin.shell: |
+        set -e
+        pv=$(kubectl -n {{ item.namespace }} get pvc {{ item.name }} -o jsonpath='{.spec.volumeName}' 2>/dev/null || true)
+        if [ -z "$pv" ]; then exit 0; fi
+        kubectl get pv "$pv" -o jsonpath='{.spec.csi.volumeHandle}'
+      register: critical_volume_lookup
+      loop: "{{ critical_pvcs }}"
+      changed_when: false
+      failed_when: false
+      tags: [backups, longhorn]
+
+    - name: Label critical Longhorn volumes with recurring-job-group
+      ansible.builtin.command: >
+        kubectl -n longhorn-system label volumes.longhorn.io {{ item.stdout }}
+        recurring-job-group.longhorn.io/critical=enabled
+        recurring-job-group.longhorn.io/critical-snap={{ 'enabled' if item.item.snap | default(true) else 'disabled' }}
+        --overwrite
+      loop: "{{ critical_volume_lookup.results }}"
+      when: item.rc == 0 and item.stdout != ""
+      loop_control:
+        label: "{{ item.item.namespace }}/{{ item.item.name }} -> {{ item.stdout }}"
+      changed_when: false
+      tags: [backups, longhorn]
+
+    # Surface PVCs from `critical_pvcs:` that weren't found. On a fresh `make all`
+    # run this is normal during the first `backup` invocation (services not yet
+    # deployed); the second invocation at the end of `make all` should label them.
+    # If a PVC stays unlabeled across both runs, it's a typo/missing-namespace
+    # bug and silently dropping it would let backups go stale undetected
+    # (this exact silent gap caused 12 days of zero new R2 backups post-rebuild,
+    # see DR-1 / Task #47).
+    - name: Surface critical PVCs that could not be labeled (silent-skip detector)
+      ansible.builtin.debug:
+        msg: "MISSING critical PVC: {{ item.item.namespace }}/{{ item.item.name }} — namespace or PVC does not exist yet, skipped labeling"
+      loop: "{{ critical_volume_lookup.results }}"
+      when: item.stdout == "" or (item.rc | default(0)) != 0
+      loop_control:
+        label: "{{ item.item.namespace }}/{{ item.item.name }}"
+      tags: [backups, longhorn]
+
+    # See the single_replica_pvcs comment in vars: — same lookup pattern as the
+    # critical-PVC labeling above (PVC -> PV -> volumeHandle).
+    - name: Look up Longhorn volume names for single-replica PVCs
+      ansible.builtin.shell: |
+        set -e
+        pv=$(kubectl -n {{ item.namespace }} get pvc {{ item.name }} -o jsonpath='{.spec.volumeName}' 2>/dev/null || true)
+        if [ -z "$pv" ]; then exit 0; fi
+        kubectl get pv "$pv" -o jsonpath='{.spec.csi.volumeHandle}'
+      register: single_replica_lookup
+      loop: "{{ single_replica_pvcs }}"
+      changed_when: false
+      failed_when: false
+      tags: [backups, longhorn]
+
+    - name: Enforce numberOfReplicas=1 on disposable volumes
+      ansible.builtin.shell: |
+        set -e
+        cur=$(kubectl -n longhorn-system get volumes.longhorn.io {{ item.stdout }} -o jsonpath='{.spec.numberOfReplicas}')
+        if [ "$cur" != "1" ]; then
+          kubectl -n longhorn-system patch volumes.longhorn.io {{ item.stdout }} --type merge -p '{"spec":{"numberOfReplicas":1}}'
+          echo CHANGED
+        fi
+      register: single_replica_patch
+      loop: "{{ single_replica_lookup.results }}"
+      when: item.rc == 0 and item.stdout != ""
+      loop_control:
+        label: "{{ item.item.namespace }}/{{ item.item.name }} -> {{ item.stdout }}"
+      changed_when: "'CHANGED' in single_replica_patch.stdout | default('')"
+      tags: [backups, longhorn]
+
+    - name: Surface single-replica PVCs that could not be patched (silent-skip detector)
+      ansible.builtin.debug:
+        msg: "MISSING single-replica PVC: {{ item.item.namespace }}/{{ item.item.name }} — namespace or PVC does not exist yet, skipped"
+      loop: "{{ single_replica_lookup.results }}"
+      when: item.stdout == "" or (item.rc | default(0)) != 0
+      loop_control:
+        label: "{{ item.item.namespace }}/{{ item.item.name }}"
+      tags: [backups, longhorn]
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg: |
+          Backups configured:
+            - K3s SQLite state: every 6h, retain 3 days, uploaded to r2:{{ r2_backup_bucket }}/k3s-state/
+              (systemd timer k3s-sqlite-backup.timer on the control plane node)
+            - Longhorn recurring snapshots: daily @ 02:00 Europe/Bratislava (kube-controller TZ; see feedback_k3s_cronjob_timezone memory), retain 7 (local, in-cluster)
+            - Longhorn recurring backups: daily @ 03:00 Europe/Bratislava, retain 30 (to R2, offsite)
+            - Critical volumes: {{ critical_pvcs | map(attribute='namespace') | zip(critical_pvcs | map(attribute='name')) | map('join','/') | list }}
+            - Excluded from Longhorn backups: prometheus, alertmanager (high churn, derived data; loki enrolled 2026-08-17)
+            - Single-replica disposables: {{ single_replica_pvcs | map(attribute='namespace') | zip(single_replica_pvcs | map(attribute='name')) | map('join','/') | list }}
+      tags: [backups]

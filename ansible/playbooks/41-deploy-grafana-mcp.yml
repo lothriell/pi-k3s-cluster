@@ -1,0 +1,71 @@
+---
+# Grafana MCP server for Open WebUI (2026-12-08) — read-only observability tools.
+#
+#   make grafana-mcp
+#
+# Needs vault `grafana_mcp_token`: a token of the Grafana service account
+# `mcp-grafana` (role **Viewer**), created by hand in Grafana →
+# Administration → Users and access → Service accounts. Grafana keeps the
+# account in its own DB, so after a rebuild with a fresh Grafana DB recreate the
+# account + token and update the vault value. Without the var the play only
+# prints these instructions (so `make services` doesn't fail on a fresh vault).
+#
+# The Open WebUI side (Admin → Settings → External tools / tool server
+# http://mcp-grafana.open-webui.svc.cluster.local:8000/mcp, MCP streamable HTTP,
+# auth none, access restricted to the qwen4-35b-a3b model) lives in Open WebUI's DB.
+- name: Deploy Grafana MCP server
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    repo_root: "{{ playbook_dir }}/../.."
+  tasks:
+    - name: No token in vault yet — explain and stop
+      when: grafana_mcp_token is not defined or (grafana_mcp_token | length) == 0
+      block:
+        - name: Instructions
+          ansible.builtin.debug:
+            msg: >-
+              grafana_mcp_token is not in vault. Create Grafana service account
+              'mcp-grafana' (role Viewer) + a token, add it to vault.yml as
+              grafana_mcp_token, then re-run make grafana-mcp.
+        - name: Stop
+          ansible.builtin.meta: end_play
+
+    - name: Token looks like a Grafana service-account token
+      ansible.builtin.assert:
+        that:
+          - grafana_mcp_token is match('^glsa_[A-Za-z0-9_]+$')
+        fail_msg: "grafana_mcp_token does not look like a glsa_… service-account token (stray quote/newline?)"
+        quiet: true
+      no_log: true
+
+    - name: Secret grafana-mcp
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: grafana-mcp
+            namespace: open-webui
+          type: Opaque
+          stringData:
+            token: "{{ grafana_mcp_token }}"
+      no_log: true
+
+    - name: NetworkPolicies (open-webui + monitoring)
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ repo_root }}/k8s/network-policies/{{ item }}"
+      loop: [open-webui.yml, monitoring.yml]
+
+    - name: Deployment + Service
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ repo_root }}/k8s/open-webui/mcp-grafana.yml"
+
+    - name: Wait for rollout
+      ansible.builtin.command: kubectl -n open-webui rollout status deploy/mcp-grafana --timeout=180s
+      changed_when: false

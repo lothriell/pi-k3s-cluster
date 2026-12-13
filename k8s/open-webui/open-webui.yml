@@ -1,0 +1,178 @@
+# =============================================================================
+# Open WebUI -- ChatGPT-like interface for Ollama
+# =============================================================================
+# Connects to Ollama on the GPU server via the ollama-external K8s service.
+# SQLite conversation history persisted on a PVC.
+# Access via: http://chat.example.local
+#
+# Apply with: make open-webui (this file + pvc.yml only if the claim is absent)
+# The PVC lives in pvc.yml: on a rebuild playbook 12 restores it bound to a
+# restored-pv-* volume, and re-applying a PVC spec to that bound claim fails
+# (spec immutable).
+# =============================================================================
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: open-webui
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: open-webui
+  namespace: open-webui
+spec:
+  replicas: 1
+  # RWO Longhorn PVC: RollingUpdate deadlocks on the volume — Recreate, like
+  # every other single-replica stateful app here (gitea, grafana, vaultwarden).
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: open-webui
+  template:
+    metadata:
+      labels:
+        app: open-webui
+    spec:
+      # amd64 only: the image is ~4 GB unpacked. On 2026-09-10 a reboot-driven
+      # reschedule pulled it onto rpi-k3s-1 (32 GB eMMC), the pull was cut by the
+      # node's own reboot and left 6 GB of leaked containerd layers under a 24 h
+      # pull lease -> NodeDiskFull. Keep it on the x86 nodes (50 GB+ disks).
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      # NOTE on hardening: Open WebUI's client-side SvelteKit bundle throws
+      # a hydration error after login when the container runs with
+      # readOnlyRootFilesystem: true, even with initContainer-copied static
+      # dir and /tmp emptyDir. The backend logs show all 200s, but the
+      # browser navigates to /error. Root cause not identified as of
+      # 2026-04-14 — likely a runtime write we couldn't pinpoint. To avoid
+      # keeping the UI broken, readOnlyRootFilesystem is disabled for this
+      # container only. The meaningful hardening below (drop ALL caps,
+      # seccomp, allowPrivilegeEscalation: false) remains in place.
+      # Accepts 1 × KSV-0014 finding on open-webui.
+      containers:
+        - name: open-webui
+          image: ghcr.io/open-webui/open-webui:v0.14.0
+          ports:
+            - containerPort: 8080
+          # Without probes the rollout reported "done" before uvicorn served
+          # → 502s right after the v0.13.5 upgrade (2026-11-27). startupProbe
+          # allows 10 min for DB migrations (0.13.5 rewrote chat history);
+          # deliberately NO livenessProbe so a slow migration is never killed
+          # mid-way. timeoutSeconds 5: /health is in-process, but the pod can
+          # be busy (embedding / big imports).
+          startupProbe:
+            httpGet: {path: /health, port: 8080}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          env:
+            # Point to Ollama via the K8s service proxy
+            - name: OLLAMA_BASE_URL
+              value: "http://ollama-external.default.svc.cluster.local:11434"
+            # Offload embedding to Ollama to save RAM on cluster nodes
+            - name: RAG_EMBEDDING_ENGINE
+              value: "ollama"
+            - name: AUDIO_STT_ENGINE
+              value: "openai"
+            # Default chat model = Ollama preset with 32k ctx baked in (ollama role,
+            # `ollama_presets`; qwen3.8 27B MTP, best quality in the 2026-12-03 3090
+            # model test, ~77 tok/s). PersistentConfig: applies ONLY on a fresh DB. Once the
+            # config table has a `ui.default_models` row — even JSON null, as ours had
+            # since 2026-07 — the DB wins and this env is ignored (new chats then fall back
+            # to the last-used model). Live value set 2026-12-04, qwen4 2026-12-07, via Admin API
+            # (POST /api/v1/configs/models); check: /api/config `default_models` logged in.
+            # 2026-12-08: default = Qwen4 on the llama.cpp router (OpenAI connection below),
+            # ~130 tok/s all-GPU vs Ollama's ~90 (Ollama spills Qwen4 39 % to CPU).
+            - name: DEFAULT_MODELS
+              value: "qwen4-35b-a3b"
+            # llama.cpp router on the GPU box (roles/llamacpp, Service llamacpp-external).
+            # PersistentConfig like DEFAULT_MODELS: seeds a fresh DB only; the live
+            # connection was added 2026-12-08 via POST /openai/config/update.
+            - name: ENABLE_OPENAI_API
+              value: "true"
+            - name: OPENAI_API_BASE_URLS
+              value: "http://llamacpp-external.default.svc.cluster.local:8090/v1"
+            - name: OPENAI_API_KEYS
+              value: "none"
+            # Web search via in-namespace SearXNG (searxng.yml, 2026-12-08). PersistentConfig:
+            # seeds a fresh DB only; live values set via POST /api/v1/retrieval/config/update.
+            # Qwen4 models run with Native function calling (model params) and call
+            # search_web/fetch_url themselves when the chat's web-search toggle is on.
+            - name: ENABLE_WEB_SEARCH
+              value: "true"
+            - name: WEB_SEARCH_ENGINE
+              value: "searxng"
+            - name: SEARXNG_QUERY_URL
+              value: "http://searxng.open-webui.svc.cluster.local:8080/search?q=<query>"
+            - name: WEB_SEARCH_RESULT_COUNT
+              value: "5"
+            # Disable telemetry
+            - name: SCARF_NO_ANALYTICS
+              value: "true"
+            - name: DO_NOT_TRACK
+              value: "true"
+            # Admin exists since first deploy; keep signup OFF here so a manifest
+            # re-apply no longer silently re-enables it (2026-09-09 trap). For a
+            # fresh cluster, flip to "true" for the first signup, then back.
+            - name: ENABLE_SIGNUP
+              value: "false"
+            # With readOnlyRootFilesystem: true, the default `.webui_secret_key`
+            # relative path is not writable. Point it at the PVC instead so the
+            # key is generated once and persisted across pod restarts.
+            - name: WEBUI_SECRET_KEY_FILE
+              value: "/app/backend/data/.webui_secret_key"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            # readOnlyRootFilesystem disabled — see note at the top of the
+            # pod template. The open-webui client bundle breaks after login
+            # when rootfs is read-only even with copy-static initContainer.
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: data
+              mountPath: /app/backend/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: open-webui-data
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: open-webui
+  namespace: open-webui
+spec:
+  selector:
+    app: open-webui
+  ports:
+    - port: 8080
+      targetPort: 8080
+
+
+# NOTE: the Ingress (chat.<local_domain>, HTTPS via cert-manager) is
+# `open-webui-local` in k8s/ingress/local-ingress.yml.j2, applied by
+# playbook 03 (--tags ingress). The old plain-HTTP ingress.local.yml was
+# retired 2026-10-26.

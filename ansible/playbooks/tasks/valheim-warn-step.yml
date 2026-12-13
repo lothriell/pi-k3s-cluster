@@ -1,0 +1,25 @@
+---
+# One countdown step of tasks/valheim-warn.yml: centre-screen + chat message, then wait until the next step.
+- name: "Valheim warn — {{ _vw_min }} min"
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../../scripts/valheim-rcon.py -- {{ item.cmd }} {{ ('Server ' ~ (valheim_warn_reason | default('goes down for maintenance')) ~ ' in ' ~ _vw_min ~ ' min') | quote }}"
+    executable: python3
+  environment:
+    RCON_PASSWORD: "{{ _vw_cfg.content | b64decode | regex_search('(?m)^Password = (\\S+)$', '\\1') | first }}"
+  delegate_to: "{{ valheim_host | default('ubuntu-g-01') }}"
+  become: true
+  loop:
+    - {cmd: showMessage}
+    - {cmd: say}
+  loop_control:
+    label: "{{ item.cmd }}"
+  changed_when: true
+  failed_when: false
+  no_log: true
+
+- name: "Valheim warn — wait {{ _vw_wait }} min"
+  ansible.builtin.pause:
+    minutes: "{{ _vw_wait }}"
+  vars:
+    _vw_steps: "{{ valheim_warn_minutes | default([5, 1]) }}"
+    _vw_wait: "{{ (_vw_min | int) - ((_vw_steps[_vw_idx + 1] | int) if (_vw_idx + 1) < (_vw_steps | length) else 0) }}"

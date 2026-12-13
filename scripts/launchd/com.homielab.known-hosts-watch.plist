@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Tripwire for hostless ~/.ssh/known_hosts lines — see scripts/known-hosts-watch.sh.
+     Installed by `make known-hosts-watch-install` (sed fills __REPO__/__HOME__). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.homielab.known-hosts-watch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__REPO__/scripts/known-hosts-watch.sh</string>
+  </array>
+  <key>WatchPaths</key>
+  <array>
+    <string>__HOME__/.ssh/known_hosts</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>2</integer>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/known-hosts-watch.err</string>
+</dict>
+</plist>

@@ -1,0 +1,9 @@
+---
+# NVIDIA GPU exporter (task #87.1) — utkuozdemir/nvidia_gpu_exporter, a Docker
+# container next to Ollama on the GPU box. v2 reads NVML (libnvidia-ml.so.1,
+# injected by the nvidia runtime) instead of shelling out to nvidia-smi.
+# Pinned: 2.0.0 changed the default backend + status metric; bump deliberately.
+gpu_exporter_image: "utkuozdemir/nvidia_gpu_exporter"
+gpu_exporter_image_tag: "2.0.0"
+gpu_exporter_container_name: "nvidia-gpu-exporter"
+gpu_exporter_port: 9835

@@ -1,0 +1,38 @@
+# Path to your Oh My Zsh installation.
+export ZSH="$HOME/.oh-my-zsh"
+
+# Theme (oh-my-posh handles the prompt, so this is just a fallback)
+ZSH_THEME="fino-time"
+
+# Plugins
+plugins=(git
+	z
+	zsh-autosuggestions)
+
+source $ZSH/oh-my-zsh.sh
+
+# User configuration
+ZSH_DISABLE_COMPFIX=true
+
+# Aliases
+alias suroot='sudo -E -s'
+alias lla='ls -la'
+# eza guarded: no armv6 build exists (rpizerow) — fall back to plain ls
+if command -v eza >/dev/null 2>&1; then
+  alias ls='eza --icons --group-directories-first'
+  alias ll='eza -l --icons --no-user --group-directories-first  --time-style long-iso'
+  alias la='eza -la --icons --no-user --group-directories-first  --time-style long-iso'
+else
+  alias ll='ls -l'
+  alias la='ls -la'
+fi
+
+# Oh My Posh prompt (guarded — degrade to the omz fallback theme rather than
+# erroring on every shell start if the binary is missing or can't run)
+if command -v oh-my-posh >/dev/null 2>&1 && oh-my-posh version >/dev/null 2>&1; then
+  eval "$(oh-my-posh init zsh --config ~/.config/oh-my-posh/themes/atomic.omp.json)"
+fi
+
+# Claude Code sync helpers (cc-start / cc-end / cc-wrapup-install) — only on machines that
+# carry the ~/dotfiles clone; silently skipped elsewhere (cluster nodes, SFF boxes).
+[ -f "$HOME/dotfiles/shell/claude-sync.sh" ] && source "$HOME/dotfiles/shell/claude-sync.sh"

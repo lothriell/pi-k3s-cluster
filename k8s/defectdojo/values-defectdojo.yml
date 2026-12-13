@@ -1,0 +1,183 @@
+# =============================================================================
+# DefectDojo — vulnerability management / finding aggregation (security stack)
+# =============================================================================
+# Helm chart: defectdojo/defectdojo (https://github.com/DefectDojo/django-DefectDojo)
+# Deployed by: ansible/playbooks/21-deploy-defectdojo.yml (make defectdojo)
+# Accessible at: defectdojo.<local_domain> via Traefik (local-ingress.yml.j2)
+#
+# Hostname policy: `host` / `siteUrl` contain the real local domain, so they are
+# passed by the playbook via --set (kept out of this committed file — same
+# public-mirror sanitization concern as everywhere else).
+#
+# Secrets policy (authentik pattern — nothing sensitive in helm history):
+#   All secrets live in vault.yml; the playbook creates three K8s Secrets
+#   BEFORE the chart installs (create*Secret all stay false here):
+#     defectdojo                       → DD_ADMIN_PASSWORD, DD_SECRET_KEY,
+#                                        DD_CREDENTIAL_AES_256_KEY,
+#                                        METRICS_HTTP_AUTH_PASSWORD
+#     defectdojo-postgresql-specific   → postgresql-postgres-password (admin),
+#                                        postgresql-password (app user)
+#     defectdojo-valkey-specific       → valkey-password
+#
+# Images: DefectDojo 3.x publishes multi-arch (amd64+arm64), but everything is
+# pinned to x86 nodes anyway — postgres + media live on longhorn-storage
+# (x86-tagged replicas per feedback_longhorn_storage_class_default) and the
+# django image is ~2GB (not something for 32GB Pi eMMC).
+# =============================================================================
+
+# Chart's own secret templating disabled — playbook owns the Secrets.
+createSecret: false
+createPostgresqlSecret: false
+createValkeySecret: false
+
+# host + siteUrl set via --set in the playbook (real domain).
+# In-cluster API clients (future Trivy→Dojo import jobs) talk to the service
+# DNS name, which must be in DD_ALLOWED_HOSTS.
+alternativeHosts:
+  - defectdojo-django.defectdojo.svc.cluster.local
+
+# Tags default to the chart appVersion; IfNotPresent keeps the ~2GB django
+# image from re-pulling on every pod churn (x86-2 sits across the VPN).
+imagePullPolicy: IfNotPresent
+
+django:
+  replicas: 1
+
+  # Ingress handled centrally by k8s/ingress/local-ingress.yml.j2 (Traefik +
+  # cert-manager homielab-internal). Chart ingress off.
+  ingress:
+    enabled: false
+
+  nodeSelector:
+    kubernetes.io/arch: amd64
+
+  # The media PVC is RWO and only the django pod mounts it. With the chart's
+  # default RollingUpdate the new pod is often scheduled onto another amd64
+  # node and sits in Init forever ("Volume is already used by pod ...") while
+  # helm --wait times out — same deadlock as the Gitea quirk in CLAUDE.md
+  # (hit 2026-09-10 on the 1Gi→2Gi limit bump; broken by deleting the old
+  # pod). Recreate = short outage per rollout, no deadlock.
+  strategy:
+    type: Recreate
+
+  uwsgi:
+    # Worker recycling. The upstream entrypoint runs uwsgi WITHOUT --master,
+    # so PID 1 is itself a worker and nothing ever respawns a bloated one:
+    # each big Wazuh reimport left a worker at ~600 MB, RSS ratcheted
+    # 0.7 → 1.7 → 1.86 → 1.98 GiB over days and the 2Gi limit OOM-killed
+    # uwsgi (2026-11-1x, twice in 7d). --master enables recycling;
+    # reload-on-rss restarts a worker after the request that pushed it past
+    # 450 MB (idle workers sit at 200-300 MB), max-requests is a backstop.
+    # worker-reload-mercy 600 (was 60, 2026-11-25): a worker has 4 threads, so
+    # the reload is often triggered by a health check finishing on one thread
+    # while a big Wazuh reimport (30-100 s normally, minutes under load) runs on
+    # another. After the mercy window uwsgi KILLS the worker → nginx "upstream
+    # prematurely closed" → HTTP 502 to the export (11-24 gm-01, 11-25 x86-1).
+    # 600 s lets in-flight imports finish; the export also retries 5xx.
+    extraEnv:
+      - name: DD_UWSGI_EXTRA_ARGS
+        value: "--master --reload-on-rss 450 --max-requests 2000 --worker-reload-mercy 600"
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        # Chart default 512Mi is tight for Django + report parsing spikes
+        # (same class of trap as authentik's 900Mi OOM on migrate).
+        # 1Gi was still too tight: 4 uwsgi procs idle at ~950Mi, and the
+        # daily wazuh-dojo-export (10 reports, up to 5.3k states each) OOM-killed
+        # a worker on every other run (Wazuh rule 5108 on k3s-x86-1, 2026-08-29
+        # → 09-10) → 502s → export FAILED for the remaining agents. 2Gi gives
+        # the parse spike headroom; the node has >10 GiB free.
+        memory: 2Gi
+
+  nginx:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 256Mi
+
+  # Media = uploaded scan files / finding attachments. Only the django pod
+  # (nginx + uwsgi containers) mounts it — celery does NOT — so RWO is safe
+  # with replicas=1 and Longhorn needs no RWX share-manager.
+  mediaPersistentVolume:
+    enabled: true
+    name: media
+    type: pvc
+    persistentVolumeClaim:
+      create: true
+      size: 5Gi
+      accessModes:
+        - ReadWriteOnce
+      storageClassName: longhorn-storage
+
+celery:
+  beat:
+    nodeSelector:
+      kubernetes.io/arch: amd64
+  worker:
+    replicas: 1
+    nodeSelector:
+      kubernetes.io/arch: amd64
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        # Import/dedup of large scan reports happens here — chart default
+        # 512Mi is the first thing to OOM on a big Trivy import.
+        memory: 1Gi
+
+initializer:
+  run: true
+  # Chart default keepSeconds 60 races `helm --wait`: with the Recreate
+  # rollout + slow django startup the Job is TTL-deleted before helm checks it
+  # → "Job ... not ready: NotFound" → release FAILED after 15m although the
+  # app upgraded fine (1.9.70, 2026-11-17). Keep it past the 15m helm timeout.
+  keepSeconds: 1800
+  nodeSelector:
+    kubernetes.io/arch: amd64
+
+# -- Postgres: EXTERNAL since 2026-10-17 -----------------------------------------
+# The bundled bitnami/postgresql sub-chart is off: Bitnami ended free versioned
+# images and DefectDojo's mirror is frozen at 17.6.0-debian-12-r4 (16 CRITICAL,
+# unpatchable). The DB is now k8s/defectdojo/postgres.yml (official
+# postgres:17.x-trixie, applied by playbook 21 before the chart).
+# With enabled=false the chart still reads auth.* + primary.service.ports.
+
+postgresServer: defectdojo-pg
+
+postgresql:
+  enabled: false
+  auth:
+    username: defectdojo
+    database: defectdojo
+    existingSecret: defectdojo-postgresql-specific
+    # secretKeys defaults: postgresql-postgres-password / postgresql-password
+    # — the playbook's Secret uses exactly these key names.
+  primary:
+    service:
+      ports:
+        postgresql: 5432
+
+# -- Valkey (celery broker/cache; cloudpirates sub-chart) ---------------------
+
+valkey:
+  enabled: true
+  auth:
+    existingSecret: defectdojo-valkey-specific
+    existingSecretPasswordKey: valkey-password
+  # Broker only — queue contents are disposable; skip the Longhorn volume.
+  persistence:
+    enabled: false
+  nodeSelector:
+    kubernetes.io/arch: amd64
+
+# -- Monitoring: off for now (no nginx-exporter sidecar; Prometheus scrape
+# can be added later via extraScrapeConfigs if wanted).
+
+# -- Trivy Operator import (follow-up): DefectDojo API v2 /import-scan with
+# scan_type "Trivy Operator Scan" — candidate CronJob or
+# trivy-dojo-report-operator. Not part of this deploy.

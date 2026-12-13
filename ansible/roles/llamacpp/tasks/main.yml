@@ -1,0 +1,119 @@
+---
+# llama.cpp router server (Docker, NVIDIA runtime) serving GGUF blobs from the Ollama volume.
+# Needs the ollama role first (volume + the models listed in llamacpp_models).
+
+- name: Resolve each model's GGUF blob (largest FROM layer of the Ollama model)
+  become: true   # the volume mountpoint is root-only; a silent stat failure picked the projector once
+  ansible.builtin.shell: |
+    set -euo pipefail
+    vol=$(docker volume inspect {{ ollama_data_volume | default('ollama_data') }} --format '{{ "{{" }} .Mountpoint {{ "}}" }}')
+    docker exec {{ ollama_container_name | default('ollama') }} ollama show '{{ item.ollama_model }}' --modelfile \
+      | awk '/^FROM /{print $2}' | while read -r p; do
+          b=${p##*/}; sz=$(stat -c %s "$vol/models/blobs/$b"); printf '%s %s\n' "$sz" "$b"
+        done | sort -n | tail -1 | cut -d' ' -f2
+  args:
+    executable: /bin/bash
+  loop: "{{ llamacpp_models }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: llamacpp_blobs
+  changed_when: false
+  failed_when: llamacpp_blobs.rc != 0 or not (llamacpp_blobs.stdout is match('^sha256-[0-9a-f]{64}$'))
+
+- name: Build the resolved model list
+  ansible.builtin.set_fact:
+    llamacpp_resolved_models: >-
+      {{ llamacpp_resolved_models | default([]) + [item.item | combine({'blob': item.stdout})] }}
+  loop: "{{ llamacpp_blobs.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Config directory
+  become: true   # play runs as the personal user (docker group)
+  ansible.builtin.file:
+    path: "{{ llamacpp_config_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Router model presets
+  become: true   # play runs as the personal user (docker group)
+  ansible.builtin.template:
+    src: models.ini.j2
+    dest: "{{ llamacpp_config_dir }}/models.ini"
+    mode: "0644"
+  register: llamacpp_ini
+
+- name: Pull llama.cpp server image
+  community.docker.docker_image:
+    name: "{{ llamacpp_image }}"
+    tag: "{{ llamacpp_image_tag }}"
+    source: pull
+
+- name: Start llama.cpp router container
+  community.docker.docker_container:
+    name: "{{ llamacpp_container_name }}"
+    image: "{{ llamacpp_image }}:{{ llamacpp_image_tag }}"
+    state: started
+    # The router reads models.ini only at start.
+    restart: "{{ llamacpp_ini.changed }}"
+    restart_policy: unless-stopped
+    runtime: nvidia
+    env:
+      NVIDIA_VISIBLE_DEVICES: "all"
+    command:
+      - "--models-preset"
+      - "/config/models.ini"
+      - "--models-max"
+      - "{{ llamacpp_models_max | string }}"
+      - "--sleep-idle-seconds"
+      - "{{ llamacpp_sleep_idle_seconds | string }}"
+      - "--threads"
+      - "{{ llamacpp_threads | string }}"
+      - "--no-ui"
+    ports:
+      - "{{ llamacpp_port }}:8080"
+    volumes:
+      - "{{ ollama_data_volume | default('ollama_data') }}:/models:ro"
+      - "{{ llamacpp_config_dir }}:/config:ro"
+
+# Same Docker 29 cold-boot race as Ollama (published port, missing DOCKER-chain ACCEPT →
+# only localhost works). See roles/ollama + memory feedback_docker_upgrade_ollama_port.
+- name: Install llama-cpp-portfix boot guard
+  become: true   # play runs as the personal user (docker group)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/llama-cpp-portfix.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Restart llama-cpp container if Docker forgot its iptables port rule (Docker 29 boot race)
+      After=docker.service network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      ExecStartPre=/usr/bin/timeout 60 /bin/sh -c 'until docker info >/dev/null 2>&1; do sleep 2; done'
+      # $$ = a literal $ (systemd expands $VAR itself). Rule check by container IP.
+      ExecStart=/bin/sh -c 'sleep 10; ip=$$(docker inspect -f "{{ "{{" }}range .NetworkSettings.Networks{{ "}}" }}{{ "{{" }}.IPAddress{{ "}}" }}{{ "{{" }}end{{ "}}" }}" {{ llamacpp_container_name }}); if [ -n "$$ip" ] && ! iptables -L DOCKER -n | grep -q "$$ip "; then docker restart {{ llamacpp_container_name }}; fi'
+
+      [Install]
+      WantedBy=multi-user.target
+  register: llamacpp_portfix_unit
+
+- name: Enable llama-cpp-portfix guard
+  become: true   # play runs as the personal user (docker group)
+  ansible.builtin.systemd:
+    name: llama-cpp-portfix.service
+    enabled: true
+    daemon_reload: "{{ llamacpp_portfix_unit.changed }}"
+
+- name: Wait for the router to list every model
+  ansible.builtin.uri:
+    url: "http://localhost:{{ llamacpp_port }}/v1/models"
+    return_content: true
+  register: llamacpp_models_api
+  retries: 15
+  delay: 4
+  until: >-
+    llamacpp_models_api.status == 200 and
+    (llamacpp_models_api.json.data | map(attribute='id') | list | sort) ==
+    (llamacpp_models | map(attribute='name') | list | sort)

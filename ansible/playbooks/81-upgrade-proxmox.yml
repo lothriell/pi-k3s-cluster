@@ -1,0 +1,714 @@
+---
+# =============================================================================
+# Proxmox host patching (task #68).
+# =============================================================================
+# Default run: userspace-only apt dist-upgrade — safe with VMs running (a new
+# kernel is staged on disk but NOT activated). Imported at the end of
+# 80-upgrade-packages.yml so fleet sweeps keep the host patched.
+#
+#   ansible-playbook ansible/playbooks/81-upgrade-proxmox.yml
+#
+# Reboot window (activates a staged kernel — takes down k3s-x86-1, k3s-x86-2,
+# wazuh AND the desktop VMs simultaneously; plan it):
+#
+#   ansible-playbook ansible/playbooks/81-upgrade-proxmox.yml -e reboot=true
+#
+# Hardware visit (same safe shutdown, then power OFF; no apt, no reboot):
+#
+#   ansible-playbook ansible/playbooks/81-upgrade-proxmox.yml -e poweroff=true
+#   … hardware work, power on by hand …
+#   ansible-playbook ansible/playbooks/81-upgrade-proxmox.yml -e resume=true
+#
+# Window procedure codified from the 2026-07-25 window + incident
+# (docs/incidents/2026-07-25-proxmox-nic-outage.md):
+#   pre-flight (Longhorn health, replica-placement audit, backup freshness,
+#   onboot=1 on critical VMs) → cordon+drain pve-hosted K3s nodes →
+#   qm shutdown all VMs → reboot host → critical VMs autostart → nodes Ready
+#   → UNCORDON IMMEDIATELY (a cordoned node can't respawn Longhorn
+#   instance-managers, which stalls volume salvage) → Longhorn health gate.
+#
+# If volume salvage stalls after the reboot (seen twice on 2026-07-25): stale
+# instance-manager CRs with dead pod IPs block attachment. Manual fix: delete
+# the IM pods AND their CRs in longhorn-system (one may need --force), then
+# recycle any longhorn-manager pods reporting NodeStatusUnknown.
+# =============================================================================
+
+- name: Proxmox host patching (userspace default; -e reboot=true for window)
+  hosts: proxmox_hosts
+  become: true
+  # A failed task must not drop a pending initramfs rebuild (NIC naming) —
+  # seen on the first #85 pre-work run.
+  force_handlers: true
+  vars:
+    do_reboot: "{{ reboot | default(false) | bool }}"
+    # -e poweroff=true: same safe shutdown as the window (pre-flight, Valheim countdown, silences,
+    # drain, VM shutdown) but then POWER OFF for hardware work — no apt, no reboot, silences kept.
+    # -e resume=true after powering it back on: wait VMs + nodes, uncordon, Longhorn gate, unsilence.
+    do_poweroff: "{{ poweroff | default(false) | bool }}"
+    do_resume: "{{ resume | default(false) | bool }}"
+    do_window: "{{ do_reboot or do_poweroff or do_resume }}"
+    # -e release_upgrade=true (with reboot=true): PVE major upgrade inside the
+    # window — VMs are already down, the host reboots into the new release.
+    # 8 → 9 = Debian bookworm → trixie (#85). Bump the three below for 9 → 10.
+    do_release_upgrade: "{{ release_upgrade | default(false) | bool }}"
+    pve_release_from: bookworm
+    pve_release_to: trixie
+    pve_release_major: 9
+    # -e placement_override=true runs the window even though some volume would
+    # lose ALL its replicas while the host is down (accepted-fault mode).
+    placement_ok_override: "{{ placement_override | default(false) | bool }}"
+    # Kubernetes node names of the K3s VMs on this host (= inventory names).
+    pve_k3s_nodes: [k3s-x86-1, k3s-x86-2]
+    # VMs that MUST autostart after a host reboot: 110/111 = k3s pair, 112 = wazuh.
+    # Desktop VMs (104/105) are shut down too but autostart is not asserted.
+    pve_critical_vmids: [110, 111, 112]
+  tasks:
+    - name: release_upgrade needs the reboot window
+      ansible.builtin.assert:
+        that: do_reboot or not do_release_upgrade
+        fail_msg: "-e release_upgrade=true only runs inside the window: add -e reboot=true"
+
+    - name: One window mode at a time
+      ansible.builtin.assert:
+        that: ([do_reboot, do_poweroff, do_resume] | select | list | length) <= 1
+        fail_msg: "pick one of -e reboot=true / poweroff=true / resume=true"
+
+    # ------------------------------------------------------------------------
+    # Always: keep the uplink self-heal units codified. Planted manually
+    # during the 2026-07-25 incident (kernel upgrade renamed the NICs and
+    # e1000e link-flapped under the new kernel); managed here so a host
+    # reinstall gets them back.
+    # ------------------------------------------------------------------------
+    - name: Install bridge-selfheal script (e1000e unit-hang mitigation)
+      ansible.builtin.template:
+        src: templates/bridge-selfheal.sh.j2
+        dest: /usr/local/sbin/bridge-selfheal.sh
+        mode: "0755"
+      when: pve_uplink_mac is defined
+
+    - name: Install bridge-selfheal systemd units
+      ansible.builtin.template:
+        src: "templates/{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+      loop:
+        - bridge-selfheal.service
+        - bridge-selfheal.timer
+      when: pve_uplink_mac is defined
+      register: selfheal_units
+
+    - name: Enable + start bridge-selfheal timer
+      ansible.builtin.systemd:
+        name: bridge-selfheal.timer
+        enabled: true
+        state: started
+        daemon_reload: "{{ selfheal_units.changed | default(false) }}"
+      when: pve_uplink_mac is defined
+
+    # ------------------------------------------------------------------------
+    # PVE 9 / trixie pre-work (#85) — all safe with VMs running; the NIC and
+    # interfaces changes take effect at the next reboot, so prove them with a
+    # plain 8.x window reboot BEFORE the release upgrade (no OOB console).
+    # ------------------------------------------------------------------------
+    - name: Snapshot host config (tar on host, copy to the controller)
+      ansible.builtin.shell: >
+        tar czf /root/pve-config-{{ ansible_date_time.date }}.tgz
+        /etc/pve /etc/network /etc/hosts /etc/apt /etc/systemd/network
+        /etc/udev/rules.d /etc/default/grub /etc/lvm /etc/kernel
+      args:
+        creates: /root/pve-config-{{ ansible_date_time.date }}.tgz
+      tags: [pve-prep]
+
+    - name: Fetch config snapshot to ~/backups/pve-1 on the controller
+      ansible.builtin.fetch:
+        src: /root/pve-config-{{ ansible_date_time.date }}.tgz
+        dest: "{{ lookup('env', 'HOME') }}/backups/{{ inventory_hostname }}/"
+        flat: true
+      tags: [pve-prep]
+
+    # pve8to9 FAIL: the node name must resolve to an address the host has.
+    # Was a pre-move 192.168.x address until 2026-10-19.
+    - name: /etc/hosts — node name resolves to the vmbr0 address
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '^\S+\s+(\S+\s+)*{{ ansible_hostname }}(\s|$)'
+        line: "{{ pve_lan_ip }} {{ ansible_hostname }}.local {{ ansible_hostname }}"
+      tags: [pve-prep]
+
+    # pve8to9 FAIL: the host boots GRUB-EFI; the unused systemd-boot
+    # meta-package breaks other boot-related package upgrades on trixie.
+    - name: Remove systemd-boot meta-package
+      ansible.builtin.apt:
+        name: systemd-boot
+        state: absent
+      tags: [pve-prep]
+
+    # Not hypervisor software: ucaresystem-core comes from an Ubuntu jammy PPA,
+    # Docker had 0 containers; its only data was a 2024-11 macOS-in-Docker
+    # experiment (3 volumes, ~18 GB) — deleted with the user's go-ahead.
+    - name: Remove stray packages from the hypervisor
+      ansible.builtin.apt:
+        name:
+          - ucaresystem-core
+          - docker.io
+          - docker-compose
+          - docker
+          - wmdocker
+          - containerd
+          - python3-docker
+          - python3-dockerpty
+        state: absent
+      tags: [pve-prep]
+
+    - name: Delete leftover Docker / containerd data
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /var/lib/docker
+        - /var/lib/containerd
+      tags: [pve-prep]
+
+    - name: Drop the Ubuntu PPA repo + key
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/utappia.list
+        - /etc/apt/keyrings/utappia-archive-keyring.gpg
+      tags: [pve-prep]
+
+    # pve8to9 WARN: legacy udev NIC pinning. The uplink's kernel name is eno1
+    # (altname); only the udev rule makes it eno2, which vmbr0 bridge-ports
+    # uses — removing the rule without a .link pin would strand the site.
+    - name: Pin NIC names with systemd .link files (MAC match)
+      ansible.builtin.template:
+        src: templates/pve-nic-pin.link.j2
+        dest: "/etc/systemd/network/10-pve-{{ item.name }}.link"
+        mode: "0644"
+      loop: "{{ pve_nic_pins }}"
+      when: pve_nic_pins is defined
+      notify: Regenerate initramfs
+      tags: [pve-prep]
+
+    - name: Check for the legacy udev NIC rule
+      ansible.builtin.stat:
+        path: /etc/udev/rules.d/70-persistent-net.rules
+      register: legacy_udev_rule
+      tags: [pve-prep]
+
+    - name: Retire the legacy udev NIC rule (kept in /root)
+      ansible.builtin.shell: >
+        mv /etc/udev/rules.d/70-persistent-net.rules
+        /root/70-persistent-net.rules.pre-pve9
+      when:
+        - pve_nic_pins is defined
+        - legacy_udev_rule.stat.exists
+      notify: Regenerate initramfs
+      tags: [pve-prep]
+
+    # Stale stanzas: eno1 was the igb's old pinned name (now nic1); vmbr1 has
+    # no VM users and bridges eth1, which does not exist. Live vmbr1 goes away
+    # at the next reboot — no ifreload on a host without OOB access.
+    - name: /etc/network/interfaces — igb stanza under its pinned name
+      ansible.builtin.replace:
+        path: /etc/network/interfaces
+        regexp: '^iface eno1 inet manual$'
+        replace: 'iface nic1 inet manual'
+        backup: true
+      when: pve_nic_pins is defined
+      tags: [pve-prep]
+
+    - name: /etc/network/interfaces — drop the dead eth1 / vmbr1 stanzas
+      ansible.builtin.replace:
+        path: /etc/network/interfaces
+        regexp: '\niface eth1 inet manual\n\nauto vmbr1\niface vmbr1 inet manual\n(\t.*\n)+'
+        replace: ''
+        backup: true
+      tags: [pve-prep]
+
+    # pve8to9 NOTICE: PVE 9 disables LVM autoactivation for new guest volumes;
+    # the shipped migration flips existing ones (metadata only, idempotent).
+    - name: Disable LVM autoactivation on existing guest volumes
+      ansible.builtin.command: /usr/share/pve-manager/migrations/pve-lvm-disable-autoactivation --assume-yes
+      args:
+        removes: /usr/share/pve-manager/migrations/pve-lvm-disable-autoactivation
+      register: lvm_autoact
+      changed_when: "'Disable autoactivation on' in lvm_autoact.stdout"
+      tags: [pve-prep]
+
+    # The initramfs carries the NIC naming (udev rule / .link files): it must
+    # be rebuilt before the window reboot below, not at end of play.
+    - name: Rebuild initramfs now if NIC naming changed
+      ansible.builtin.meta: flush_handlers
+
+    # ------------------------------------------------------------------------
+    # Userspace patching — Proxmox needs dist-upgrade (plain upgrade can hold
+    # back pve-* meta-packages and break dependencies).
+    # ------------------------------------------------------------------------
+    - name: Check for the deb822 PVE enterprise repo
+      ansible.builtin.stat:
+        path: /etc/apt/sources.list.d/pve-enterprise.sources
+      register: pve_ent_sources
+
+    - name: Keep the PVE enterprise repo disabled (no subscription)
+      ansible.builtin.lineinfile:
+        path: /etc/apt/sources.list.d/pve-enterprise.sources
+        regexp: '^Enabled:'
+        line: "Enabled: no"
+      when: pve_ent_sources.stat.exists
+
+    - name: apt update + dist-upgrade (kernel staged, not activated)
+      ansible.builtin.apt:
+        update_cache: yes
+        upgrade: dist
+        autoremove: yes
+        autoclean: yes
+      when: not (do_poweroff or do_resume)
+
+    - name: Detect newest installed kernel
+      ansible.builtin.shell: ls -1 /boot/vmlinuz-* | sed 's/.*vmlinuz-//' | sort -V | tail -1
+      register: newest_kernel
+      changed_when: false
+
+    - name: Report kernel status
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'Kernel ' + newest_kernel.stdout + ' STAGED (running ' + ansible_kernel
+             + '). Activate in a planned window: -e reboot=true'
+             if newest_kernel.stdout != ansible_kernel
+             else 'Running kernel ' + ansible_kernel + ' is current — no reboot pending.' }}
+
+    - name: PVE major-upgrade checklist (pve8to9, report only)
+      ansible.builtin.shell: >
+        command -v pve8to9 >/dev/null || exit 0;
+        pve8to9 --full 2>&1 | sed 's/\x1b\[[0-9;]*m//g'
+        | grep -E '^(FAIL|WARN|NOTICE):|^(TOTAL|PASSED|WARNINGS|FAILURES):' || true
+      register: pve8to9
+      changed_when: false
+      tags: [pve-prep]
+
+    - name: Report pve8to9 findings
+      ansible.builtin.debug:
+        var: pve8to9.stdout_lines
+      when: pve8to9.stdout | length > 0
+      tags: [pve-prep]
+
+    # ------------------------------------------------------------------------
+    # Reboot window
+    # ------------------------------------------------------------------------
+    - name: Reboot window (kernel activation)
+      when: do_window
+      block:
+        - name: Before going down (pre-flight, warn, silence, drain, VM shutdown)
+          when: not do_resume
+          block:
+            - name: Pre-flight — wait for all Longhorn volumes healthy
+              delegate_to: localhost
+              become: false
+              ansible.builtin.shell: >
+                kubectl get volumes.longhorn.io -n longhorn-system -o json
+                | jq '[.items[] | select(.status.robustness == "degraded" or .status.robustness == "faulted")] | length'
+              register: lh_pre
+              until: lh_pre.stdout | trim == "0"
+              retries: 60
+              delay: 10
+              changed_when: false
+
+            # 2026-07-25 amplification guard: replica replenishment after a node
+            # outage can silently concentrate BOTH replicas of a volume onto the
+            # x86 pair — this host then takes the whole volume down with it
+            # (11/13 volumes faulted that day). Audit placement, not just health.
+            - name: Pre-flight — replica-placement audit
+              delegate_to: localhost
+              become: false
+              # `|` + backslashes, not `>`: folded scalars keep more-indented lines
+              # as real newlines, which split the jq filter into a new shell command.
+              ansible.builtin.shell: |
+                kubectl get replicas.longhorn.io -n longhorn-system -o json \
+                | jq -r --argjson pve '{{ pve_k3s_nodes | to_json }}' \
+                  '[.items | group_by(.spec.volumeName)[]
+                    | select(all(.[]; .spec.nodeID as $n | $pve | index($n) != null))
+                    | .[0].spec.volumeName] | join(",")'
+              register: concentrated
+              changed_when: false
+
+            - name: Abort — volumes would lose ALL replicas during the window
+              ansible.builtin.fail:
+                msg: >-
+                  All replicas on {{ pve_k3s_nodes | join('/') }} for:
+                  {{ concentrated.stdout }}. Re-spread first, or accept the fault
+                  with -e placement_override=true.
+              when:
+                - concentrated.stdout | trim | length > 0
+                - not placement_ok_override
+
+            # Only live volumes: BackupVolume CRs for long-deleted volumes linger
+            # in the backup store and would flag noise on every window.
+            - name: Pre-flight — check R2 backup freshness (warn only)
+              delegate_to: localhost
+              become: false
+              ansible.builtin.shell: |
+                live=$(kubectl get volumes.longhorn.io -n longhorn-system -o json \
+                | jq -c '[.items[].metadata.name]')
+                kubectl get backupvolumes.longhorn.io -n longhorn-system -o json \
+                | jq -r --argjson live "$live" \
+                  '[.items[] | select(.spec.volumeName as $v | $live | index($v))
+                    | select(.status.lastBackupAt != null and
+                      (.status.lastBackupAt | fromdateiso8601) < (now - 172800))
+                    | .spec.volumeName] | join(",")'
+              register: stale_backups
+              changed_when: false
+              failed_when: false
+
+            - name: WARN — volumes without an R2 backup in the last 48h
+              ansible.builtin.debug:
+                msg: "Stale backups (consider a manual backup before proceeding): {{ stale_backups.stdout }}"
+              when: stale_backups.stdout | trim | length > 0
+
+            # onboot is NOT a Proxmox default — it was unset on all three critical
+            # VMs when the 2026-07-25 pre-flight caught it. Enforce, don't assert.
+            - name: Enforce onboot=1 on critical VMs
+              ansible.builtin.command: qm set {{ item }} --onboot 1
+              loop: "{{ pve_critical_vmids }}"
+              changed_when: false
+
+            - name: Record running VMs
+              ansible.builtin.shell: qm list | awk 'NR>1 && $3=="running" {print $1}'
+              register: running_vms
+              changed_when: false
+
+            # Both K3s VMs going down = indistinguishable from a Site Magic drop:
+            # without these the window pages RemoteSiteLinkDown + NodeDown +
+            # KubeNodeNotReady and leaves RemoteSiteLinkFlapping firing 6h
+            # (2026-10-19). 4h is the safety cap; the always: below expires them.
+            - name: Silence remote-site + pve-hosted node alerts for the window
+              delegate_to: localhost
+              become: false
+              ansible.builtin.command:
+                argv: ["{{ playbook_dir }}/../../scripts/maint-silence.sh", add, "pve-window-{{ inventory_hostname }}", "{{ '8h' if do_poweroff else '4h' }}", "{{ item }}"]
+              loop:
+                - 'alertname=~"RemoteSiteLinkDown|RemoteSiteLinkFlapping"'
+                - 'instance=~"{{ pve_k3s_nodes | join("|") }}"'
+                - 'node=~"{{ pve_k3s_nodes | join("|") }}"'
+              register: pve_silenced
+              changed_when: true
+
+            # The game VMs go down with the host → give Valheim players the countdown first.
+            - name: Warn Valheim players before the host reboot
+              ansible.builtin.include_tasks: tasks/valheim-warn.yml
+              vars:
+                valheim_warn_reason: "{{ 'goes down for hardware maintenance' if do_poweroff else 'goes down for a host reboot (~15 min)' }}"
+
+            # Drain BEFORE shutdown: evicts pods and detaches Longhorn volumes
+            # while the engines are still alive (same rationale as playbook 80).
+            # Longhorn's PDB blocks instance-manager eviction while it hosts the
+            # last healthy replica of an attached volume, so drain exits non-zero
+            # with only IM/DaemonSet pods left — that's expected; verified next.
+            - name: Cordon + drain pve-hosted K3s nodes
+              delegate_to: localhost
+              become: false
+              ansible.builtin.command:
+                argv:
+                  - kubectl
+                  - drain
+                  - "{{ item }}"
+                  - --ignore-daemonsets
+                  - --delete-emptydir-data
+                  - --timeout=600s
+              loop: "{{ pve_k3s_nodes }}"
+              register: drained
+              changed_when: true
+              failed_when: false
+
+            - name: Verify only DaemonSet/Longhorn pods remain on drained nodes
+              delegate_to: localhost
+              become: false
+              ansible.builtin.shell: >
+                kubectl get pods -A --field-selector spec.nodeName={{ item }} -o json
+                | jq '[.items[]
+                  | select(.metadata.namespace != "kube-system" and .metadata.namespace != "longhorn-system")
+                  | select(([.metadata.ownerReferences[]?.kind] | index("DaemonSet")) | not)
+                  | select(.status.phase == "Running" or .status.phase == "Pending")] | length'
+              loop: "{{ pve_k3s_nodes }}"
+              register: node_pods
+              until: node_pods.stdout | trim == "0"
+              retries: 30
+              delay: 10
+              changed_when: false
+
+            - name: Graceful shutdown of all running VMs
+              ansible.builtin.command: qm shutdown {{ item }} --timeout 300
+              loop: "{{ running_vms.stdout_lines }}"
+              changed_when: true
+              failed_when: false
+
+            - name: Wait until no VMs are running
+              ansible.builtin.shell: qm list | awk 'NR>1 && $3=="running"' | wc -l
+              register: still_running
+              until: still_running.stdout | trim == "0"
+              retries: 36
+              delay: 10
+              changed_when: false
+
+        # ------------------------------------------------------------------
+        # Release upgrade (-e release_upgrade=true) — VMs are down by now.
+        # Runs DETACHED (systemd-run): Ansible reaches the host over the
+        # tailnet, and an SSH drop mid-dpkg must not kill the upgrade.
+        # tailscale is held for the same reason (its postinst restarts
+        # tailscaled); it moves to the new suite after the reboot.
+        # Config prompts: confdef (maintainer's version where the file is
+        # unmodified) + confold (keep local edits: grub, lvm, hosts …).
+        # ------------------------------------------------------------------
+        - name: Current PVE major version
+          ansible.builtin.shell: pveversion | sed -E 's|pve-manager/([0-9]+)\..*|\1|'
+          register: pve_major_before
+          changed_when: false
+          when: do_release_upgrade
+
+        - name: Release upgrade to PVE {{ pve_release_major }}
+          when:
+            - do_release_upgrade
+            - pve_major_before.stdout | int < pve_release_major
+          block:
+            - name: pve{{ pve_release_major - 1 }}to{{ pve_release_major }} must report no FAIL
+              ansible.builtin.shell: >
+                pve{{ pve_release_major - 1 }}to{{ pve_release_major }} --full 2>&1
+                | sed 's/\x1b\[[0-9;]*m//g' | grep '^FAIL:' || true
+              register: release_check
+              changed_when: false
+              failed_when: release_check.stdout | length > 0
+
+            - name: Hold tailscale during the upgrade
+              ansible.builtin.dpkg_selections:
+                name: tailscale
+                selection: hold
+
+            - name: Switch Debian + PVE repos to {{ pve_release_to }}
+              ansible.builtin.replace:
+                path: "{{ item }}"
+                regexp: '\b{{ pve_release_from }}\b'
+                replace: "{{ pve_release_to }}"
+              loop:
+                - /etc/apt/sources.list
+                - /etc/apt/sources.list.d/pve-install-repo.list
+
+            # ceph-fuse is a client package only (no hyper-converged Ceph);
+            # the wiki still wants the matching Ceph repo for its upgrades.
+            - name: Ceph client repo for {{ pve_release_to }}
+              ansible.builtin.copy:
+                dest: /etc/apt/sources.list.d/ceph.list
+                content: |
+                  # Managed by Ansible (81-upgrade-proxmox.yml)
+                  deb http://download.proxmox.com/debian/ceph-squid {{ pve_release_to }} no-subscription
+                mode: "0644"
+
+            - name: Start the dist-upgrade detached
+              ansible.builtin.shell: >
+                systemd-run --unit=pve-release-upgrade --collect
+                --setenv=DEBIAN_FRONTEND=noninteractive
+                --setenv=APT_LISTCHANGES_FRONTEND=none
+                /bin/bash -c 'exec >/root/pve-release-upgrade.log 2>&1;
+                apt-get update && apt-get -y
+                -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
+                dist-upgrade; echo "RESULT rc=$?"'
+              changed_when: true
+
+            # Poll the RESULT line, not `systemctl is-active`: mid-upgrade the
+            # old libssl3 is gone before libssl3t64 lands and systemctl itself
+            # fails to load libcrypto — the first 8→9 run read that as "done".
+            - name: Wait for the dist-upgrade to finish (up to 90 min)
+              ansible.builtin.command: grep -c '^RESULT' /root/pve-release-upgrade.log
+              register: upgrade_done
+              until: upgrade_done.stdout | trim == "1"
+              retries: 270
+              delay: 20
+              changed_when: false
+              failed_when: false
+
+            - name: Upgrade log tail
+              ansible.builtin.command: tail -25 /root/pve-release-upgrade.log
+              register: upgrade_log
+              changed_when: false
+
+            - name: Fail (no reboot) unless the dist-upgrade succeeded
+              ansible.builtin.assert:
+                that: "'RESULT rc=0' in upgrade_log.stdout"
+                fail_msg: >-
+                  dist-upgrade failed — host NOT rebooted, VMs still down. Fix on
+                  the host (log: /root/pve-release-upgrade.log), then reboot:
+                  {{ upgrade_log.stdout_lines }}
+
+            # The new release ships its enterprise repo as deb822 `.sources`,
+            # ENABLED — without a subscription apt update then 401s (8→9 did).
+            - name: Disable the PVE enterprise repo (no subscription)
+              ansible.builtin.lineinfile:
+                path: /etc/apt/sources.list.d/pve-enterprise.sources
+                regexp: '^Enabled:'
+                line: "Enabled: no"
+                create: false
+              failed_when: false
+
+            - name: pveversion reports PVE {{ pve_release_major }}
+              ansible.builtin.shell: pveversion
+              register: pve_after
+              changed_when: false
+              failed_when: "('pve-manager/' ~ pve_release_major ~ '.') not in pve_after.stdout"
+
+        # -e poweroff=true: hardware work on the host (e.g. the 2026-12 sdb SATA cable). VMs are
+        # down by now; power off detached (the SSH session dies with it). Nothing after this runs
+        # in poweroff mode — power the host on by hand, then: -e resume=true.
+        - name: Power off the Proxmox host (hardware maintenance)
+          ansible.builtin.command: systemd-run --on-active=15 --unit=pve-maint-poweroff /usr/bin/systemctl poweroff
+          when: do_poweroff
+          changed_when: true
+
+        - name: Powered off — next step
+          ansible.builtin.debug:
+            msg: "pve-1 powers off in ~15 s. Silences stay on (8h cap). After the hardware work, power it on, then run: ansible-playbook ansible/playbooks/81-upgrade-proxmox.yml -e resume=true"
+          when: do_poweroff
+
+        - name: Reboot Proxmox host (kernel activation)
+          ansible.builtin.reboot:
+            msg: "Planned window reboot (81-upgrade-proxmox)"
+            pre_reboot_delay: 5
+            post_reboot_delay: 60
+            reboot_timeout: 1200
+          when: do_reboot
+
+        - name: After the host is up again (reboot, or resume after a power-off)
+          when: not do_poweroff
+          block:
+            - name: Wait for critical VMs to autostart
+              ansible.builtin.shell: |
+                for id in {{ pve_critical_vmids | join(' ') }}; do
+                  qm status $id | grep -q running || exit 1
+                done
+              register: vms_up
+              until: vms_up.rc == 0
+              retries: 60
+              delay: 10
+              changed_when: false
+
+            - name: List running VMs post-reboot
+              ansible.builtin.shell: qm list | awk 'NR>1 && $3=="running" {print $1}'
+              register: running_vms_post
+              changed_when: false
+
+            - name: Report VMs running before the window that did not come back
+              ansible.builtin.debug:
+                msg: >-
+                  Not autostarted (onboot unset — start manually if wanted):
+                  {{ running_vms.stdout_lines | difference(running_vms_post.stdout_lines) }}
+              when:
+                - not do_resume   # the pre-shutdown list belongs to the earlier poweroff run
+                - running_vms.stdout_lines | difference(running_vms_post.stdout_lines) | length > 0
+
+            - name: Wait for K3s nodes Ready
+              delegate_to: localhost
+              become: false
+              ansible.builtin.command:
+                argv:
+                  - kubectl
+                  - wait
+                  - node
+                  - "{{ item }}"
+                  - --for=condition=Ready
+                  - --timeout=600s
+              loop: "{{ pve_k3s_nodes }}"
+              register: node_ready
+              until: node_ready.rc == 0
+              retries: 3
+              changed_when: false
+
+            # Recovery order matters (user-spotted on 2026-07-25): a cordoned node
+            # can't respawn Longhorn instance-managers, and without IMs faulted
+            # volumes can't salvage. Uncordon FIRST, then gate on volume health.
+            - name: Uncordon nodes immediately (unblocks Longhorn IM respawn)
+              delegate_to: localhost
+              become: false
+              ansible.builtin.command:
+                argv:
+                  - kubectl
+                  - uncordon
+                  - "{{ item }}"
+              loop: "{{ pve_k3s_nodes }}"
+              changed_when: true
+
+            - name: Wait for all Longhorn volumes healthy (salvage + rebuild gate)
+              delegate_to: localhost
+              become: false
+              ansible.builtin.shell: >
+                kubectl get volumes.longhorn.io -n longhorn-system -o json
+                | jq '[.items[] | select(.status.robustness == "degraded" or .status.robustness == "faulted")] | length'
+              register: lh_post
+              until: lh_post.stdout | trim == "0"
+              # 60 min: cross-site delta resyncs legitimately take this long.
+              # If stuck: stale IM CR purge — see header comment.
+              retries: 360
+              delay: 10
+              changed_when: false
+
+            - name: Verify wazuh guest agent responds
+              ansible.builtin.command: qm guest cmd 112 ping
+              register: wazuh_ping
+              until: wazuh_ping.rc == 0
+              retries: 30
+              delay: 10
+              changed_when: false
+
+            - name: tailscale onto the {{ pve_release_to }} repo + unhold
+              when: do_release_upgrade
+              block:
+                - name: Switch the tailscale repo suite
+                  ansible.builtin.replace:
+                    path: /etc/apt/sources.list.d/tailscale.list
+                    regexp: '\b{{ pve_release_from }}\b'
+                    replace: "{{ pve_release_to }}"
+
+                - name: Unhold tailscale
+                  ansible.builtin.dpkg_selections:
+                    name: tailscale
+                    selection: install
+
+                # Detached: the postinst restarts tailscaled under our SSH session.
+                - name: Upgrade tailscale (detached)
+                  ansible.builtin.shell: >
+                    systemd-run --unit=tailscale-upgrade --collect
+                    --setenv=DEBIAN_FRONTEND=noninteractive
+                    /bin/bash -c 'apt-get update && apt-get install -y tailscale'
+                  changed_when: true
+
+                - name: Wait for tailscale upgrade
+                  ansible.builtin.command: systemctl is-active tailscale-upgrade
+                  register: ts_unit
+                  until: ts_unit.stdout != 'active'
+                  retries: 30
+                  delay: 10
+                  changed_when: false
+                  failed_when: false
+      always:
+        # RemoteSiteLinkFlapping looks back 6h, so it can fire after the window
+        # (two windows in a row, e.g. proving reboot + release upgrade). The rest
+        # comes back now — also on failure, so a broken window still pages.
+        - name: Keep RemoteSiteLinkFlapping silenced 6h past the window
+          delegate_to: localhost
+          become: false
+          ansible.builtin.command:
+            argv: ["{{ playbook_dir }}/../../scripts/maint-silence.sh", add, "pve-flap-{{ inventory_hostname }}", 6h, alertname=RemoteSiteLinkFlapping]
+          changed_when: true
+          when: (pve_silenced is defined and pve_silenced is not skipped and not do_poweroff) or do_resume
+
+        - name: Expire the window silences
+          delegate_to: localhost
+          become: false
+          ansible.builtin.command:
+            argv: ["{{ playbook_dir }}/../../scripts/maint-silence.sh", expire, "pve-window-{{ inventory_hostname }}"]
+          register: pve_unsilence
+          changed_when: pve_unsilence.stdout | length > 0
+          when: not do_poweroff   # host stays dark until the resume run expires them
+
+  handlers:
+    - name: Regenerate initramfs
+      ansible.builtin.command: update-initramfs -u -k all
+      changed_when: true

@@ -1,0 +1,290 @@
+---
+# Valheim in-game broadcasts: BepInEx + the ValheimRcon plugin on the AMP Valheim instance (2026-12-04).
+#
+# Valheim's dedicated server has no stdin console and no RCON (AMP: HasWriteableConsole=False), so
+# maintenance warnings couldn't reach players. The instance env already carried the BepInEx/Doorstop
+# wiring (AMP template), but BepInEx itself was never installed (only a stale ValheimPlus config).
+#
+#   BepInExPack_Valheim 5.4.2360 (denikson, Thunderstore) — the standard loader
+#   ValheimRcon 2.0.0 (Tristan, Thunderstore; source github.com/Tristan-dvr/ValheimRcon) — server-only,
+#     players install nothing. Commands: `showMessage <text>` (centre screen), `say <text>` (chat).
+# Both zips are pinned by SHA-256 (the files reviewed 2026-12-04; no hard-coded URLs in the DLL,
+# Discord webhooks left empty). Bump = new URL + checksum after reviewing the new zip.
+#
+# Exposure: the container runs with host networking and g-01's ufw is off, so the plugin's listener
+# (no bind option) is on 0.0.0.0:2458. Its whitelist is 127.0.0.1 only and 2458 is not port-forwarded;
+# messages are sent ON the host (scripts/valheim-rcon.py via the script module). The password is
+# generated here once and lives only in the plugin config on the host — the say play reads it there.
+#
+#   make valheim-rcon                       # install / converge files + config (no restart)
+#   make valheim-rcon RESTART=1             # + restart the instance (players get kicked: gate it!)
+#     make on-macmini NAME=valheim-rcon CMD="scripts/when-games-empty.sh -- make valheim-rcon RESTART=1"
+#   make valheim-say MSG="Server restarts in 5 minutes"   # centre-screen message to everyone online
+- name: Install BepInEx + ValheimRcon on the Valheim instance
+  hosts: "{{ valheim_host | default('ubuntu-g-01') }}"
+  become: true
+  gather_facts: false
+  tags: [install]
+  environment:
+    TERM: xterm-256color   # ampinstmgr starts instances in a multiplexer (feedback: ghostty TERM)
+  vars:
+    instance: SCValheim01
+    game_dir: /home/amp/.ampdata/instances/{{ instance }}/Valheim/896660
+    rcon_cfg: "{{ game_dir }}/BepInEx/config/org.tristan.rcon.cfg"
+    rcon_port: 2458
+    # Player requirement (2026-11-21, reconfirmed 12-04): player damage 100 % on top of combat hard.
+    valheim_enforced_keys:
+      - playerdamage 100
+    amp_cmd: "sudo -u amp -H /opt/cubecoders/amp/ampinstmgr"
+    pkgs:
+      - name: bepinex
+        url: https://thunderstore.io/package/download/denikson/BepInExPack_Valheim/5.4.2360/
+        sha256: 6bca77b1016acfe0ffaebb6534c84b12ae8d12e5a96abbf59ec6e4526204fc6f
+      - name: rcon
+        url: https://thunderstore.io/package/download/Tristan/ValheimRcon/2.0.0/
+        sha256: 6e3d34ad2ca7545fb6ea118dec6719798fa5aaf6ecec56644a10fa124c8a21fc
+  tasks:
+    - name: Download the pinned packages
+      ansible.builtin.get_url:
+        url: "{{ item.url }}"
+        dest: "/root/valheim-{{ item.name }}.zip"
+        checksum: "sha256:{{ item.sha256 }}"
+        mode: "0600"
+      loop: "{{ pkgs }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Staging dirs
+      ansible.builtin.file:
+        path: "/root/valheim-{{ item.name }}"
+        state: directory
+        mode: "0700"
+      loop: "{{ pkgs }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Unpack to staging
+      ansible.builtin.unarchive:
+        src: "/root/valheim-{{ item.name }}.zip"
+        dest: "/root/valheim-{{ item.name }}"
+        remote_src: true
+      loop: "{{ pkgs }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Install BepInEx loader files (server side only — no winhttp.dll / client launcher)
+      ansible.builtin.copy:
+        src: "/root/valheim-bepinex/BepInExPack_Valheim/{{ item }}"
+        dest: "{{ game_dir }}/{{ item | dirname }}{{ (item | dirname) | ternary('/', '') }}"
+        remote_src: true
+        owner: amp
+        group: amp
+        mode: preserve
+      loop:
+        - BepInEx/core   # not BepInEx/config: the loader rewrites BepInEx.cfg on every start (seeded below)
+        - doorstop_libs
+        - doorstop_config.ini
+        - .doorstop_version
+        - start_server_bepinex.sh
+
+    - name: Seed BepInEx.cfg once (the loader owns it afterwards)
+      ansible.builtin.copy:
+        src: /root/valheim-bepinex/BepInExPack_Valheim/BepInEx/config/BepInEx.cfg
+        dest: "{{ game_dir }}/BepInEx/config/BepInEx.cfg"
+        remote_src: true
+        force: false
+        owner: amp
+        group: amp
+        mode: "0644"
+
+    - name: Plugin directory
+      ansible.builtin.file:
+        path: "{{ game_dir }}/BepInEx/plugins/ValheimRcon"
+        state: directory
+        owner: amp
+        group: amp
+        mode: "0755"
+
+    - name: Install ValheimRcon.dll
+      ansible.builtin.copy:
+        src: /root/valheim-rcon/ValheimRcon.dll
+        dest: "{{ game_dir }}/BepInEx/plugins/ValheimRcon/ValheimRcon.dll"
+        remote_src: true
+        owner: amp
+        group: amp
+        mode: "0644"
+
+    - name: Read the existing plugin config (keeps its password)
+      ansible.builtin.slurp:
+        src: "{{ rcon_cfg }}"
+      register: _cfg
+      failed_when: false
+
+    - name: Pick the RCON password (existing, else a fresh random one)
+      ansible.builtin.set_fact:
+        _rcon_pw: >-
+          {{ (_cfg.content | default('') | b64decode | regex_search('(?m)^Password = (\S+)$', '\1') | default([], true) | first)
+             | default(lookup('ansible.builtin.password', '/dev/null length=32 chars=ascii_letters,digits'), true) }}
+      no_log: true
+
+    - name: Plugin config (BepInEx rewrites comments on load; ini_file keeps only our keys converged)
+      community.general.ini_file:
+        path: "{{ rcon_cfg }}"
+        section: "1. Rcon"
+        option: "{{ item.k }}"
+        value: "{{ item.v }}"
+        owner: amp
+        group: amp
+        mode: "0600"
+      loop:
+        - {k: Port, v: "{{ rcon_port }}"}
+        - {k: Password, v: "{{ _rcon_pw }}"}
+        - {k: Whitelist IP mask, v: "127.0.0.1"}
+      loop_control:
+        label: "{{ item.k }}"
+      no_log: true
+
+    - name: Restart the instance to load BepInEx (only with -e valheim_restart=true — kicks players)
+      when: valheim_restart | default(false) | bool
+      block:
+        - name: Warn players first (countdown only if someone is online)
+          ansible.builtin.include_tasks: tasks/valheim-warn.yml
+          vars:
+            valheim_warn_reason: "restarts"
+
+        - name: Stop {{ instance }} (clean world save)
+          ansible.builtin.command: "{{ amp_cmd }} stop {{ instance }}"
+          changed_when: true
+        - name: Start {{ instance }}
+          ansible.builtin.command: "{{ amp_cmd }} start {{ instance }}"
+          changed_when: true
+        - name: Wait for the RCON listener (= BepInEx + plugin loaded)
+          ansible.builtin.wait_for:
+            port: "{{ rcon_port }}"
+            host: 127.0.0.1
+            timeout: 600
+
+    # Valheim's startup re-applies the world preset (-modifier combat hard → playerdamage 85) and ignores
+    # `-setkey "PlayerDamage 100"` (tested 2026-12-04: RCON-set 100 + save + restart → 85 again). A key set
+    # over RCON on the running server does hold, so a 1-min timer re-applies the wanted keys after every
+    # (re)start — AMP schedules, updates and reboots included. Logs to the journal only when it changes something.
+    - name: RCON client on the host
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../scripts/valheim-rcon.py"
+        dest: /usr/local/lib/valheim-rcon.py
+        mode: "0755"
+
+    - name: Wanted world keys (one "key value" per line)
+      ansible.builtin.copy:
+        dest: /etc/valheim-keys.conf
+        mode: "0644"
+        content: |
+          # Managed by ansible playbook 40 (valheim_enforced_keys). Re-applied over RCON every minute.
+          {% for k in valheim_enforced_keys %}
+          {{ k }}
+          {% endfor %}
+
+    - name: Key enforcer script
+      ansible.builtin.copy:
+        dest: /usr/local/sbin/valheim-keys-enforce
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          # Re-apply Valheim world keys that the server resets on start (ansible playbook 40).
+          set -uo pipefail
+          cfg="{{ rcon_cfg }}"
+          pw=$(sed -n 's/^Password = //p' "$cfg" 2>/dev/null)
+          [ -n "$pw" ] || exit 0
+          rcon() { RCON_PASSWORD="$pw" python3 /usr/local/lib/valheim-rcon.py --port {{ rcon_port }} -- "$@"; }
+          out=$(rcon globalKeys 2>/dev/null) || exit 0        # server stopped / still starting: try next minute
+          cur=$(printf '%s' "${out%%Server Option Keys*}" | tr -d '\r')   # live keys only
+          grep -vE '^\s*(#|$)' /etc/valheim-keys.conf | while read -r k v; do
+            grep -qiE "^\s*${k} ${v}\s*$" <<<"$cur" && continue
+            was=$(grep -ioE "^\s*${k}( [0-9.]+)?" <<<"$cur" | xargs)
+            if rcon addGlobalKey "$k $v" >/dev/null; then
+              logger -t valheim-keys "set $k $v (was: ${was:-absent})"
+            else
+              logger -t valheim-keys "FAILED to set $k $v"
+            fi
+          done
+
+    - name: Key enforcer units
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: valheim-keys.service
+          content: |
+            [Unit]
+            Description=Re-apply Valheim world keys over RCON (playbook 40)
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/sbin/valheim-keys-enforce
+        - name: valheim-keys.timer
+          content: |
+            [Unit]
+            Description=Re-apply Valheim world keys every minute
+            [Timer]
+            OnBootSec=2min
+            OnUnitActiveSec=1min
+            AccuracySec=10s
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+      register: _units
+
+    - name: Enable the key enforcer timer
+      ansible.builtin.systemd_service:
+        name: valheim-keys.timer
+        enabled: true
+        state: started
+        daemon_reload: "{{ _units.changed }}"
+
+    - name: RCON smoke test (list)
+      ansible.builtin.script:
+        cmd: "{{ playbook_dir }}/../../scripts/valheim-rcon.py --port {{ rcon_port }} -- list"
+        executable: python3
+      environment:
+        RCON_PASSWORD: "{{ _rcon_pw }}"
+      register: _smoke
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Smoke-test result
+      ansible.builtin.debug:
+        msg: "{{ _smoke.stdout | trim if _smoke.rc == 0 else 'RCON not answering — BepInEx loads on the next instance restart (RESTART=1)' }}"
+
+- name: Broadcast a centre-screen message to everyone online
+  hosts: "{{ valheim_host | default('ubuntu-g-01') }}"
+  become: true
+  gather_facts: false
+  tags: [say, never]
+  vars:
+    rcon_cfg: /home/amp/.ampdata/instances/SCValheim01/Valheim/896660/BepInEx/config/org.tristan.rcon.cfg
+    # Via env, not `-e valheim_msg=...`: key=value extra-vars split on spaces (only the first word arrived).
+    valheim_msg: "{{ lookup('ansible.builtin.env', 'VALHEIM_MSG') }}"
+  tasks:
+    - name: Message required
+      ansible.builtin.assert:
+        that: valheim_msg | default('') | length > 0
+        fail_msg: "usage: make valheim-say MSG='text'"
+        quiet: true
+    - name: Read the RCON password from the plugin config
+      ansible.builtin.slurp:
+        src: "{{ rcon_cfg }}"
+      register: _cfg
+      no_log: true
+    - name: Send
+      ansible.builtin.script:
+        cmd: "{{ playbook_dir }}/../../scripts/valheim-rcon.py -- {{ valheim_cmd | default('showMessage') }} {{ valheim_msg | quote }}"
+        executable: python3
+      environment:
+        RCON_PASSWORD: "{{ _cfg.content | b64decode | regex_search('(?m)^Password = (\\S+)$', '\\1') | first }}"
+      register: _say
+      changed_when: true
+    - name: Reply
+      ansible.builtin.debug:
+        msg: "{{ _say.stdout | trim }}"

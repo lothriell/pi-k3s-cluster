@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# wazuh-dojo-export — push Wazuh vulnerability-detection state to DefectDojo.
+# Managed by Ansible (role wazuh-dojo-export); do not edit on the host.
+set -euo pipefail
+
+CONF="{{ wazuh_dojo_export_conf }}"
+# shellcheck source=/dev/null
+source "$CONF"   # provides DOJO_TOKEN
+
+INDEXER="{{ wazuh_dojo_indexer_url }}"
+CERT="{{ wazuh_dojo_indexer_cert }}"
+KEY="{{ wazuh_dojo_indexer_key }}"
+DOJO="{{ wazuh_dojo_url }}"
+CA="{{ wazuh_dojo_export_ca }}"
+WORKDIR=$(mktemp -d)
+trap 'rm -rf "$WORKDIR"' EXIT
+
+iq() {  # indexer query
+  curl -sk --cert "$CERT" --key "$KEY" -H 'Content-Type: application/json' "$@"
+}
+
+# Discover agents that currently have vulnerability state
+mapfile -t AGENTS < <(iq "$INDEXER/wazuh-states-vulnerabilities-*/_search" -d \
+  '{"size":0,"aggs":{"a":{"terms":{"field":"agent.name","size":100}}}}' \
+  | python3 -c 'import json,sys; [print(b["key"]) for b in json.load(sys.stdin)["aggregations"]["a"]["buckets"]]')
+
+# Optional: limit a manual run to some agents (space-separated), e.g.
+#   sudo WAZUH_DOJO_AGENTS="rpi-k3s-1 k3s-x86-1" /usr/local/bin/wazuh-dojo-export
+if [ -n "${WAZUH_DOJO_AGENTS:-}" ]; then
+  read -r -a AGENTS <<< "$WAZUH_DOJO_AGENTS"
+fi
+
+if [ "{% raw %}${#AGENTS[@]}{% endraw %}" -eq 0 ]; then
+  echo "no agents with vulnerability state — nothing to export"
+  exit 0
+fi
+
+# Fetch ALL states for one agent. A single _search caps at index.max_result_window
+# (10000) — k3s-x86-1 has ~12.9k states, so 2.9k were silently dropped every day and,
+# with close_old_findings, closed in Dojo (2026-11-25). Scroll in pages and merge into
+# the same {"hits":{"total":..,"hits":[..]}} shape the Dojo Wazuh 4.8 parser reads.
+# DETERMINISTIC sort: Dojo's Wazuh parser keys findings on CVE + agent only, but a
+# host with several kernels installed has one state per (CVE, kernel package). Which
+# package "wins" depends on file order — unsorted, it flipped between runs and Dojo
+# closed + reactivated ~3.5k findings per import (rpi-k3s-1, 11-25). Sorted, the same
+# variant wins every run; it only shifts when the package set changes.
+# Refuses to emit a short merge: a partial file would CLOSE real findings.
+fetch_agent() {  # $1 agent, $2 outfile
+  local agent="$1" out="$2" page="$WORKDIR/page.json" sid="" last_sid=""
+  : > "$WORKDIR/hits.jsonl"
+  iq "$INDEXER/wazuh-states-vulnerabilities-*/_search?scroll=2m" -d \
+    "{\"size\":{{ wazuh_dojo_export_page_size }},\"track_total_hits\":true,\"sort\":[{\"vulnerability.id\":\"asc\"},{\"package.name\":\"asc\"},{\"package.version\":\"asc\"},{\"_id\":\"asc\"}],\"query\":{\"term\":{\"agent.name\":\"${agent}\"}}}" > "$page"
+  while :; do
+    sid=$(python3 - "$page" "$WORKDIR/hits.jsonl" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+hits = d["hits"]["hits"]
+with open(sys.argv[2], "a") as f:
+    for h in hits:
+        f.write(json.dumps(h) + "\n")
+print(d.get("_scroll_id", "") if hits else "")
+PY
+)
+    [ -z "$sid" ] && break
+    last_sid="$sid"
+    iq "$INDEXER/_search/scroll" -d "{\"scroll\":\"2m\",\"scroll_id\":\"${sid}\"}" > "$page"
+  done
+  [ -n "$last_sid" ] && iq -X DELETE "$INDEXER/_search/scroll" -d "{\"scroll_id\":\"${last_sid}\"}" >/dev/null || true
+  # merge pages; prints the merged count (compared against agent_total by the caller)
+  python3 - "$WORKDIR/hits.jsonl" "$out" <<'PY'
+import json, sys
+hits = [json.loads(l) for l in open(sys.argv[1])]
+json.dump({"hits": {"total": {"value": len(hits), "relation": "eq"}, "hits": hits}}, open(sys.argv[2], "w"))
+print(len(hits))
+PY
+}
+
+agent_total() {  # exact state count for one agent
+  iq "$INDEXER/wazuh-states-vulnerabilities-*/_count" -d "{\"query\":{\"term\":{\"agent.name\":\"$1\"}}}" \
+    | python3 -c 'import json,sys;print(json.load(sys.stdin)["count"])'
+}
+
+# One reimport. Retries 5xx / connection errors (000): Dojo's uwsgi can drop a
+# long-running import when a memory-triggered worker reload runs out of mercy
+# (HTTP 502, 2026-11-24/25). reimport-scan is idempotent, so a retry is safe.
+post_import() {  # $1 agent, $2 file → echoes final http code
+  local agent="$1" out="$2" http attempt
+  for attempt in $(seq 1 {{ wazuh_dojo_export_attempts }}); do
+    http=$(curl -s -o "$WORKDIR/resp.json" -w '%{http_code}' --cacert "$CA" \
+      --max-time {{ wazuh_dojo_export_post_timeout }} \
+      -X POST "$DOJO/api/v2/reimport-scan/" \
+      -H "Authorization: Token $DOJO_TOKEN" \
+      -F "scan_type=Wazuh" \
+      -F "product_type_name=wazuh-fleet" \
+      -F "product_name=${agent}" \
+      -F "engagement_name=vulnerability-detection" \
+      -F "test_title=wazuh-vulnerability-detection" \
+      -F "auto_create_context=true" \
+      -F "close_old_findings=true" \
+      -F "do_not_reactivate=false" \
+      -F "minimum_severity=Info" \
+      -F "active=true" \
+      -F "verified=false" \
+      -F "file=@${out};type=application/json") || true
+    [ "$http" = "201" ] && break
+    case "$http" in 5??|000) ;; *) break ;; esac   # 4xx = real error, don't retry
+    if [ "$attempt" -lt {{ wazuh_dojo_export_attempts }} ]; then
+      echo "agent=${agent} attempt=${attempt} http=${http} — retrying in {{ wazuh_dojo_export_retry_delay }}s" >&2
+      sleep {{ wazuh_dojo_export_retry_delay }}
+    fi
+  done
+  echo "$http"
+}
+
+rc=0
+for agent in "${AGENTS[@]}"; do
+  out="$WORKDIR/${agent}.json"
+  total=$(agent_total "$agent")
+  count=$(fetch_agent "$agent" "$out")
+  if [ "$count" != "$total" ]; then
+    echo "agent=${agent} states=${count}/${total} import=SKIPPED (incomplete fetch — would close real findings)" >&2
+    rc=1
+    continue
+  fi
+
+  http=$(post_import "$agent" "$out")
+  if [ "$http" = "201" ]; then
+    echo "agent=${agent} states=${count} import=OK"
+  else
+    echo "agent=${agent} states=${count} import=FAILED http=${http} $(head -c 300 "$WORKDIR/resp.json" 2>/dev/null)" >&2
+    rc=1
+  fi
+done
+exit $rc

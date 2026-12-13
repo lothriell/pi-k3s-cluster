@@ -1,0 +1,28 @@
+---
+# Deploy Ollama LLM server on GPU node
+#
+# Usage:
+#   ansible-playbook ansible/playbooks/09-deploy-ollama.yml
+#
+# Override model:
+#   ansible-playbook ansible/playbooks/09-deploy-ollama.yml -e ollama_model=qwen2.5:14b-instruct-q5_K_M
+#
+# GPU exporter only (task #87.1; no model pulls): make gpu-exporter
+#
+# llama.cpp router only (Qwen4 on llama.cpp, 2026-12-08): --tags llamacpp  (needs the Ollama models)
+#
+# Pull both primary and fallback models:
+#   ansible-playbook ansible/playbooks/09-deploy-ollama.yml -e ollama_pull_fallback=true
+
+- name: Deploy Ollama on GPU server
+  hosts: gpu_servers
+  become: false
+  vars:
+    ansible_user: "{{ personal_user }}"
+  roles:
+    - role: ../roles/ollama
+      tags: [ollama]
+    - role: ../roles/llamacpp
+      tags: [llamacpp]
+    - role: ../roles/gpu-exporter
+      tags: [gpu-exporter]

@@ -1,0 +1,29 @@
+---
+# Feed-noise overrides for the Wazuh manager (2026-11-25). The vulnerability feed
+# attaches these long-standing CVEs to EVERY Ubuntu kernel package, so each kernel
+# that unattended-upgrades lands re-fires ~110 level-10/13 alerts per host (10-09,
+# 11-25). Overrides re-level them to 3: still logged + searchable, below the
+# level-10 digest/notification threshold. Scoped by CVE AND package regex, so the
+# same CVE on any other package still alerts at full level.
+# Alerts only — the vulnerability STATE index (DefectDojo feed) is unaffected.
+wazuh_local_rules_quiet_level: 3
+wazuh_local_rules_kernel_cves:
+  - CVE-2017-13165
+  - CVE-2021-3773
+wazuh_local_rules_kernel_pkg_regex: "^linux-"
+
+# Rule 521 "Possible kernel level rootkit" on K3s nodes (2026-12-03, 3rd time on minisforum-c: 08-12, 10-16,
+# 11-27): rootcheck lists a containerd overlayfs snapshot dir that snapshot GC deletes before the stat —
+# always seconds after a boot. Re-levelled ONLY for a bare numeric dir directly under this path (rule 100501).
+wazuh_local_rules_containerd_snapshot_dir: /var/lib/rancher/k3s/agent/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots
+# Local rule IDs reserved for this role: 100500–100509.
+
+# CDB lists the package ships but the stock ossec.conf never registers (2026-12-06): analysisd logs
+# "(7616) List … could not be loaded" and silently drops the 19 rules of 0999-malicious-ioc-rules.xml
+# (99901–99920: SSH/web/firewall hits from known-bad IPs, FIM malware-hash match). Registering them in
+# <ruleset> lets analysisd compile the .cdb files at start. The lists themselves are a static package
+# snapshot (refreshed only by package upgrades), so this is a cheap baseline, not a live threat feed.
+wazuh_local_rules_extra_lists:
+  - etc/lists/malicious-ioc/malicious-ip
+  - etc/lists/malicious-ioc/malicious-domains
+  - etc/lists/malicious-ioc/malware-hashes

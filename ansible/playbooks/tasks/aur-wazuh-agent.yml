@@ -1,0 +1,54 @@
+---
+# Included by playbook 80 (Phases 2 + 4) on Arch-family hosts.
+# The Wazuh agent on Arch comes from the AUR, which `pacman -Syu` never touches and
+# playbook 13 only installs when absent → agents drifted (minisforum-c sat at 4.14.4
+# while the manager was 4.14.9, found 2026-11-29). Upgrade it here, but never past
+# the manager: an agent newer than its manager is unsupported.
+#
+# Sets `aur_wazuh` (changed when the agent was rebuilt) for the caller's restart.
+
+- name: AUR wazuh-agent — installed from the AUR?
+  ansible.builtin.command: pacman -Qm wazuh-agent
+  register: aur_wazuh_local
+  changed_when: false
+  failed_when: false
+  check_mode: false   # read-only probe
+
+- name: AUR wazuh-agent — manager version (cap)
+  ansible.builtin.shell: /var/ossec/bin/wazuh-control info | sed -n 's/^WAZUH_VERSION="v\(.*\)"/\1/p'
+  delegate_to: wazuh-server
+  run_once: true
+  register: aur_wazuh_manager
+  changed_when: false
+  check_mode: false   # read-only probe
+  when: aur_wazuh_local.rc == 0
+
+- name: AUR wazuh-agent — AUR version
+  ansible.builtin.shell: >
+    sudo -u {{ personal_user }} yay -Si --aur wazuh-agent 2>/dev/null
+    | sed -n 's/^Version *: *\([0-9.]*\).*/\1/p'
+  register: aur_wazuh_remote
+  changed_when: false
+  check_mode: false   # read-only probe
+  when: aur_wazuh_local.rc == 0
+
+- name: AUR wazuh-agent — upgrade (installed < AUR <= manager)
+  vars:
+    installed: "{{ aur_wazuh_local.stdout.split()[1] | regex_replace('-.*$', '') }}"
+    aur: "{{ aur_wazuh_remote.stdout | trim }}"
+    manager: "{{ aur_wazuh_manager.stdout | trim }}"
+  ansible.builtin.command: >
+    sudo -u {{ personal_user }} yay -S --aur --noconfirm --needed
+    --answerclean None --answerdiff None wazuh-agent
+  register: aur_wazuh
+  when:
+    - aur_wazuh_local.rc == 0
+    - aur | length > 0 and manager | length > 0
+    - aur is version(installed, '>')
+    - aur is version(manager, '<=')
+
+- name: AUR wazuh-agent — restart after an upgrade
+  ansible.builtin.systemd:
+    name: wazuh-agent
+    state: restarted
+  when: aur_wazuh is changed

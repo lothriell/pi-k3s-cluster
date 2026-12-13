@@ -1,0 +1,77 @@
+---
+- name: Install node-exporter
+  ansible.builtin.apt:
+    name: prometheus-node-exporter
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Enable node-exporter
+  ansible.builtin.systemd:
+    name: prometheus-node-exporter
+    state: started
+    enabled: true
+
+- name: SMART textfile collector (physical hosts only)
+  when: host_monitoring_smartmon | bool
+  block:
+    - name: Install textfile collectors + smartmontools
+      ansible.builtin.apt:
+        name:
+          - prometheus-node-exporter-collectors
+          - smartmontools
+        state: present
+
+    - name: Enable the smartmon textfile collector timer
+      ansible.builtin.systemd:
+        name: prometheus-node-exporter-smartmon.timer
+        state: started
+        enabled: true
+
+    - name: Run the smartmon collector once now (timer first fires after 15 min)
+      ansible.builtin.systemd:
+        name: prometheus-node-exporter-smartmon.service
+        state: started
+      changed_when: false
+
+# The collectors package arrives as a Recommends of prometheus-node-exporter, and it
+# enables its smartmon timer by default. On a VM that reads the virtual QEMU disk,
+# which reports smart_healthy=0 → a false DiskSmartFailed page. Turn it off there.
+- name: No SMART collector on VMs
+  when: not (host_monitoring_smartmon | bool)
+  block:
+    - name: Stop + disable the smartmon timer
+      ansible.builtin.systemd:
+        name: prometheus-node-exporter-smartmon.timer
+        state: stopped
+        enabled: false
+      failed_when: false
+
+    - name: Remove a stale smartmon textfile
+      ansible.builtin.file:
+        path: /var/lib/prometheus/node-exporter/smartmon.prom
+        state: absent
+
+# prometheus-node-exporter-collectors Recommends ipmitool → openipmi, whose LSB init
+# script fails on every boot on hosts with no BMC (all of ours: SFF PCs + VMs) →
+# a permanently failed unit in `systemctl --failed` (found 2026-11-25 reboot round).
+# Disable it where the kernel exposes no IPMI device; leave real BMC hosts alone.
+- name: Look for an IPMI device
+  ansible.builtin.find:
+    paths: /dev
+    patterns: "ipmi*"
+    file_type: any
+  register: host_monitoring_ipmi_dev
+
+- name: Disable openipmi on hosts without IPMI hardware
+  ansible.builtin.systemd:
+    name: openipmi
+    enabled: false
+  when: host_monitoring_ipmi_dev.matched == 0
+  failed_when: false
+
+- name: Clear a failed openipmi unit state
+  ansible.builtin.command: systemctl reset-failed openipmi.service
+  when: host_monitoring_ipmi_dev.matched == 0
+  changed_when: false
+  failed_when: false

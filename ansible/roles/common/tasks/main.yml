@@ -1,0 +1,341 @@
+---
+# Common node preparation tasks for Raspberry Pi CM5 running Ubuntu 24.04 ARM64
+
+- name: Disable unattended-upgrades + the apt-daily timers (we manage updates via Ansible)
+  # Disabling only unattended-upgrades.service is NOT enough: the apt-daily and
+  # apt-daily-upgrade TIMERS still fire apt-daily-upgrade.service -> unattended-upgrade
+  # on their own schedule. Mask the timers too, or surprise upgrades keep running
+  # (observed on k3s-x86-2: a timer-driven upgrade ran 2026-05-29 despite the
+  # service being disabled). Masking also blocks re-enable by package scripts.
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: false
+    state: stopped
+    masked: true
+  loop:
+    - unattended-upgrades.service
+    - apt-daily.timer
+    - apt-daily-upgrade.timer
+  failed_when: false
+  tags: [packages]
+
+- name: Update apt cache and upgrade all packages
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: dist
+    cache_valid_time: 3600
+  tags: [packages]
+
+- name: Set system timezone
+  ansible.builtin.timezone:
+    name: "{{ timezone | default('UTC') }}"
+  tags: [system, timezone]
+
+- name: Install common packages required for K3s and storage backends
+  ansible.builtin.apt:
+    name:
+      - curl
+      - wget
+      - apt-transport-https
+      - ca-certificates
+      - gnupg
+      - open-iscsi          # Required for Longhorn distributed storage
+      - nfs-common           # Required for NFS-based persistent volumes
+      - jq
+      - unzip
+      - chrony              # NTP client; Pi cloud image ships with it, Proxmox VMs don't
+    state: present
+  tags: [packages]
+
+- name: Enable and start open-iscsi service for Longhorn support
+  ansible.builtin.systemd:
+    name: iscsid
+    enabled: true
+    state: started
+  tags: [services]
+
+# qemu-guest-agent is only useful on real KVM/Proxmox guests. Gate on
+# ansible_system_vendor == "QEMU" rather than ansible_virtualization_type, because
+# on ARM64 Raspberry Pi 5 the kernel reports virtualization_type=kvm (due to the
+# hypervisor extensions in the boot chain) even though the Pi is bare metal.
+# ansible_system_vendor is "" on the Pi and "QEMU" on Proxmox VMs.
+# Proxmox side must also have 'agent: 1' in the VM config (qm set <vmid> --agent 1).
+- name: Install qemu-guest-agent on KVM guests
+  ansible.builtin.apt:
+    name: qemu-guest-agent
+    state: present
+  when: ansible_system_vendor == "QEMU"
+  tags: [packages, qemu-guest-agent]
+
+- name: Start qemu-guest-agent on KVM guests
+  ansible.builtin.systemd:
+    name: qemu-guest-agent
+    state: started
+  when: ansible_system_vendor == "QEMU"
+  tags: [services, qemu-guest-agent]
+
+- name: Disable swap immediately (K3s/Kubernetes requirement)
+  ansible.builtin.command: swapoff -a
+  changed_when: false
+  tags: [swap]
+
+- name: Remove swap entries from /etc/fstab to persist across reboots
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^\s*([^#].*?\sswap\s.*)$'
+    replace: '# \1'
+  tags: [swap]
+
+- name: Load required kernel modules for container networking
+  ansible.builtin.modprobe:
+    name: "{{ item }}"
+    state: present
+  loop:
+    - overlay
+    - br_netfilter
+  notify: reboot and wait
+  register: kernel_modules_loaded
+  tags: [kernel]
+
+- name: Persist kernel modules across reboots via /etc/modules-load.d/k8s.conf
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/k8s.conf
+    content: |
+      # Kernel modules required for Kubernetes networking
+      overlay
+      br_netfilter
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [kernel]
+
+- name: Set sysctl parameters for Kubernetes networking
+  ansible.builtin.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/k8s.conf
+    reload: false
+  loop:
+    - { key: "net.bridge.bridge-nf-call-iptables",  value: "1" }
+    - { key: "net.bridge.bridge-nf-call-ip6tables", value: "1" }
+    - { key: "net.ipv4.ip_forward",                 value: "1" }
+  tags: [kernel]
+
+- name: Apply sysctl parameters without reboot
+  ansible.builtin.command: sysctl --system
+  changed_when: false
+  tags: [kernel]
+
+# multipathd claims Longhorn's sd devices via dm maps → mount fails EBUSY
+# while the device looks free on the host (2026-07-24: loki + trivy stuck
+# ContainerCreating ~5 h on k3s-x86-1 after an apt upgrade re-enabled it).
+# Longhorn nodes never need multipath; mask it so rebuilds and package
+# upgrades can't resurrect it. Harmless where the unit doesn't exist (Pis) —
+# mask just plants a /dev/null symlink. Task #65; memory
+# feedback_multipathd_longhorn_ebusy.
+- name: Flush any existing multipath device maps
+  ansible.builtin.command: multipath -F
+  changed_when: false
+  failed_when: false
+  tags: [kernel, services]
+
+- name: Mask multipathd so it can never claim Longhorn devices
+  ansible.builtin.command: systemctl mask --now multipathd.socket multipathd.service
+  args:
+    creates: /etc/systemd/system/multipathd.service
+  tags: [kernel, services]
+
+# dm_crypt was loaded by hand on the x86 VMs during the 2026-07-25 recovery
+# (guest-exec on VM 110, the persist files landed later) — codified here so a
+# rebuild keeps it. Cheap to carry even with no encrypted volumes yet; needed
+# the moment a Longhorn encrypted StorageClass appears. Task #65.
+- name: Load dm_crypt now
+  ansible.builtin.modprobe:
+    name: dm_crypt
+    state: present
+  tags: [kernel]
+
+- name: Persist dm_crypt across reboots
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/dm_crypt.conf
+    content: |
+      dm_crypt
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [kernel]
+
+- name: Ensure /etc/chrony/sources.d exists (some chrony builds don't create it)
+  ansible.builtin.file:
+    path: /etc/chrony/sources.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  tags: [ntp]
+
+- name: Replace Ubuntu NTS-only NTP sources with reliable pool.ntp.org
+  ansible.builtin.copy:
+    dest: /etc/chrony/sources.d/ubuntu-ntp-pools.sources
+    content: |
+      # Replaced Ubuntu NTS pools — NTS requires TLS on port 4460 which
+      # frequently times out and leaves Pis (no hardware RTC) without time sync.
+      # Using plain NTP from pool.ntp.org instead (port 123/udp).
+      pool 0.pool.ntp.org iburst maxsources 2
+      pool 1.pool.ntp.org iburst maxsources 2
+      pool 2.pool.ntp.org iburst maxsources 2
+      pool 3.pool.ntp.org iburst maxsources 2
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart chrony
+  tags: [ntp]
+
+- name: Prevent cloud-init from overwriting /etc/hosts on reboot
+  ansible.builtin.copy:
+    dest: /etc/cloud/cloud.cfg.d/99-disable-manage-hosts.cfg
+    content: |
+      manage_etc_hosts: false
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [system, registry]
+
+# NoCloud user-data can set manage_etc_hosts: true and override the drop-in
+# above (user-data has higher priority). On Pi images, user-data lives on the
+# boot partition and is mutable. Flip it to false so reboots stop regenerating
+# /etc/hosts from the template.
+- name: Disable manage_etc_hosts in cloud-init user-data (Pi boot partition)
+  ansible.builtin.lineinfile:
+    path: /boot/firmware/user-data
+    regexp: '^manage_etc_hosts:'
+    line: "manage_etc_hosts: false"
+  when: ansible_architecture == "aarch64"
+  failed_when: false  # x86 images may not have this file
+  tags: [system, registry]
+
+# Belt-and-suspenders: if cloud-init still regenerates /etc/hosts (e.g. x86
+# nodes where user-data comes from read-only ISO), make sure the template it
+# renders from contains the Gitea line so the entry survives regeneration.
+- name: Ensure cluster service hosts are baked into the cloud-init hosts template
+  ansible.builtin.lineinfile:
+    path: /etc/cloud/templates/hosts.debian.tmpl
+    line: "{{ metallb_ip_range.split('-')[0] }} {{ item }}"
+    state: present
+  loop: "{{ cluster_service_hosts }}"
+  tags: [system, registry]
+
+- name: Add cluster service hosts to /etc/hosts (MetalLB Traefik IP)
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    line: "{{ metallb_ip_range.split('-')[0] }} {{ item }}"
+    state: present
+  loop: "{{ cluster_service_hosts }}"
+  tags: [system, registry]
+
+- name: Create K3s config directory for agents
+  ansible.builtin.file:
+    path: /etc/rancher/k3s
+    state: directory
+    mode: "0755"
+  tags: [registry]
+
+- name: Resolve effective Gitea registry host
+  ansible.builtin.set_fact:
+    _gitea_registry_host: "{{ gitea_registry_host | default('gitea.' + (local_domain | default('homielab.local'))) }}"
+  tags: [registry]
+
+# Distribute the homielab internal CA so containerd can verify TLS when pulling
+# from gitea.<local_domain>. Required because the cluster-wide HTTP→HTTPS
+# redirect added by the cert-manager rollout (k8s/traefik/helm-chart-config.yml)
+# means the previous plain-HTTP pull path now hits TLS. The CA cert lives in
+# vault.yml as `homielab_ca_cert`, captured by `make ca-backup` after the
+# initial cert-manager install. On a brand-new cluster the var is undefined,
+# in which case we fall back to plain HTTP and skip writing the CA file.
+- name: Drop homielab internal CA for containerd
+  ansible.builtin.copy:
+    dest: /etc/rancher/k3s/homielab-ca.crt
+    content: "{{ homielab_ca_cert }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: homielab_ca_cert is defined and homielab_ca_cert | length > 0
+  notify: restart k3s
+  tags: [registry]
+
+- name: Configure K3s containerd registry mirror for Gitea
+  ansible.builtin.copy:
+    dest: /etc/rancher/k3s/registries.yaml
+    content: |
+      mirrors:
+        {{ _gitea_registry_host }}:
+          endpoint:
+      {% if homielab_ca_cert is defined and homielab_ca_cert | length > 0 %}
+            - "https://{{ _gitea_registry_host }}"
+      configs:
+        "{{ _gitea_registry_host }}":
+          tls:
+            ca_file: /etc/rancher/k3s/homielab-ca.crt
+      {% else %}
+            - "http://{{ _gitea_registry_host }}"
+      {% endif %}
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart k3s
+  tags: [registry]
+
+- name: Allow larger initial clock step for Pis without hardware RTC
+  ansible.builtin.lineinfile:
+    path: /etc/chrony/chrony.conf
+    regexp: '^makestep'
+    line: "makestep 1 -1"
+  notify: restart chrony
+  tags: [ntp]
+
+# --- Weekly containerd image prune -------------------------------------------
+# kubelet's image-gc-high-threshold (75%) is the primary defense. This timer
+# is belt-and-suspenders: catches unreferenced images that slip past kubelet
+# (e.g., old digests pinned by paused workloads).
+- name: Install prune-containerd-images.service unit
+  ansible.builtin.template:
+    src: prune-containerd-images.service.j2
+    dest: /etc/systemd/system/prune-containerd-images.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: "'k3s_cluster' in group_names"
+  tags: [system, prune]
+
+- name: Install prune-containerd-images.timer unit
+  ansible.builtin.template:
+    src: prune-containerd-images.timer.j2
+    dest: /etc/systemd/system/prune-containerd-images.timer
+    owner: root
+    group: root
+    mode: "0644"
+  when: "'k3s_cluster' in group_names"
+  tags: [system, prune]
+
+- name: Enable + start prune-containerd-images.timer
+  ansible.builtin.systemd:
+    name: prune-containerd-images.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: "'k3s_cluster' in group_names"
+  tags: [system, prune]
+
+# --- Journald cap + unit-health metrics (tasks #58/#59) ---------------------
+- name: Include journald cap + unit-health metrics tasks
+  ansible.builtin.include_tasks:
+    file: node-health.yml
+  tags: [always]
+
+# --- sshd key-only baseline (task #80.1) -------------------------------------
+# Shared role so servers (here + playbook 32) and desktops (playbook 25) carry
+# the identical drop-in.
+- name: sshd hardening baseline
+  ansible.builtin.include_role:
+    name: ../roles/ssh-hardening
+  tags: [always]

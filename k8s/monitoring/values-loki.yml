@@ -1,0 +1,142 @@
+# =============================================================================
+# Helm Values: grafana/loki
+# =============================================================================
+# Single-binary Loki for Pi-hole DNS log aggregation.
+# 14-day retention, filesystem storage on a 10Gi PVC.
+#
+# Install with:
+#   helm install loki grafana/loki -n monitoring -f values-loki.yml
+# =============================================================================
+
+deploymentMode: SingleBinary
+
+loki:
+  auth_enabled: false
+  commonConfig:
+    replication_factor: 1
+  storage:
+    type: filesystem
+  limits_config:
+    retention_period: 336h   # 14 days (was 2160h/90d — capped 2026-06-05 to limit Longhorn growth on x86-1)
+    # Loki has TWO stream-count limits. max_streams_per_user defaults to
+    # 10000 (per-tenant); max_global_streams_per_user defaults to 5000
+    # (per user-id across all ingesters) and is the ACTIVE limiter for
+    # single-binary Loki with tenant=fake. Pi-hole's per-domain label
+    # explosion blows through both, especially during position-file replay
+    # after a Promtail config change (old high-cardinality streams stay
+    # active in the ingester's chunk cache for ~30m). Bump both to 50k.
+    max_streams_per_user: 50000
+    max_global_streams_per_user: 50000
+    # Default (500) trips with "maximum number of series reached" on
+    # range queries when Pi-hole streams accidentally pick up a high-
+    # cardinality label (e.g. target=<IP>). Even after fixing Promtail's
+    # labels stage, existing streams stay queryable until retention ages
+    # them out — Grafana datasource pings crash-loop in the meantime.
+    # Bump generously to absorb label-stage misconfigurations.
+    max_query_series: 100000
+  # Default ingester `max_chunk_age` (1h-2h) is the per-stream out-of-order
+  # tolerance: writes older than `chunk_head_timestamp - max_chunk_age` get
+  # rejected with "entry too far behind" 400, even when well within the
+  # `reject_old_samples_max_age` (168h) window. This bites whenever Promtail
+  # replays history — after a Loki PVC reset, after fixing a positions file,
+  # after a multi-day Promtail outage. Match the 168h reject window so the
+  # two limits agree: anything Loki accepts on age also passes the per-
+  # stream check. RAM cost is negligible at single-binary + ~6 streams.
+  ingester:
+    max_chunk_age: 168h
+  compactor:
+    retention_enabled: true
+    delete_request_store: filesystem
+  schemaConfig:
+    configs:
+      - from: "2024-01-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: index_
+          period: 24h
+
+# Single-binary mode (all-in-one, minimal resources)
+singleBinary:
+  replicas: 1
+  # Pin pod + PVC to x86 nodes. Pi nodes have 13-18 GB free on Longhorn
+  # (close to the 25% reservation threshold); x86 has 50+ GB free after
+  # task #37's disk expansion. Locking here keeps Loki off the eMMC and
+  # prevents replicas scattering to Pi nodes via the default `longhorn`
+  # StorageClass. PVC migration loses Pi-hole log history (~90d retention
+  # configured, ~7d on athena's rotated logs covers fresh-start gap).
+  nodeSelector:
+    kubernetes.io/arch: amd64
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      cpu: 1500m
+      # 1Gi was sized for Pi-hole-only (~6 streams). Cluster pod logs
+      # + node journald (added 2026-05-11) push stream count to ~400+
+      # and ingest to ~5-15 GB/day. Bumped to 2Gi to absorb burst on
+      # Promtail catch-up and Grafana count_over_time queries.
+      memory: 2Gi
+  persistence:
+    size: 20Gi
+    # NEVER auto-delete the PVC. The chart default renders the StatefulSet
+    # with persistentVolumeClaimRetentionPolicy whenScaled/whenDeleted:
+    # Delete — on 2026-07-12 a routine `kubectl scale sts loki --replicas=0`
+    # (to clear a stale Longhorn device node) DELETED the PVC + PV + 14 days
+    # of log history. The "scale to 0/1" RWO remedy documented for Gitea/
+    # Grafana is only safe on Deployments; with this flag the StatefulSet
+    # keeps its PVC across scale-downs too.
+    enableStatefulSetAutoDeletePVC: false
+    # `longhorn-storage` SC pins replicas to the 3 storage-tagged nodes
+    # (k3s-x86-1, k3s-x86-2, minisforum-c — see task #46/#53). Bumped
+    # 10 -> 20 Gi 2026-05-11 for cluster pod logs + journald.
+    #
+    # 30 Gi (+10 Gi expansion) is blocked by Longhorn's per-disk
+    # `OverProvisioningPercentage: 100%` setting. Both x86 disks sit at
+    # 82-110 GiB scheduled out of a ~119 GiB ProvisionedLimit, so a
+    # +10 GiB step pushes one of them over the line — whichever ends
+    # up hosting the Loki replica. Migrated one replica to minisforum-c
+    # on 2026-05-11 (geographic diversity bonus) but the second replica
+    # has to sit on one of the x86 disks where the math doesn't fit.
+    #
+    # To unblock further growth: (a) bump
+    # storage-over-provisioning-percentage globally (e.g. 100 -> 150) —
+    # safe since actual disk usage is far below scheduled allocation,
+    # OR (b) migrate other replicas (Vaultwarden, Forgejo, Trivy, etc.)
+    # off the constrained x86 disk so Loki has room to grow.
+    storageClass: longhorn-storage
+
+# Disable distributed components (using single-binary)
+backend:
+  replicas: 0
+read:
+  replicas: 0
+write:
+  replicas: 0
+
+# Disable caches (single-binary, low traffic)
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false
+
+# Disable monitoring overhead
+monitoring:
+  selfMonitoring:
+    enabled: false
+  lokiCanary:
+    enabled: false
+test:
+  enabled: false
+
+# Disable gateway (direct access)
+gateway:
+  enabled: false
+
+# Sidecar image bump (2026-07-25): chart 7.1.0 still defaults kiwigrid 2.5.0 (2 CRIT CVEs)
+sidecar:
+  image:
+    repository: quay.io/kiwigrid/k8s-sidecar
+    tag: 2.14.1

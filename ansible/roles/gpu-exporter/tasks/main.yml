@@ -1,0 +1,39 @@
+---
+- name: Verify NVIDIA runtime is available
+  ansible.builtin.command: docker info --format '{{ "{{" }} .Runtimes {{ "}}" }}'
+  register: gpu_exporter_runtimes
+  changed_when: false
+
+- name: Fail if NVIDIA runtime not found
+  ansible.builtin.fail:
+    msg: "NVIDIA Container Toolkit not installed on {{ inventory_hostname }}"
+  when: "'nvidia' not in gpu_exporter_runtimes.stdout"
+
+# Host network: no published port, so no DOCKER-chain iptables rule for the
+# Docker 29 cold-boot race to drop (the ollama-portfix problem). UFW is not in
+# the path on this host; Prometheus scrapes the node's LAN IP directly.
+# unless-stopped (not on-failure): the exporter must come back after reboots.
+- name: Run NVIDIA GPU exporter
+  community.docker.docker_container:
+    name: "{{ gpu_exporter_container_name }}"
+    image: "{{ gpu_exporter_image }}:{{ gpu_exporter_image_tag }}"
+    state: started
+    restart_policy: unless-stopped
+    runtime: nvidia
+    network_mode: host
+    env:
+      NVIDIA_VISIBLE_DEVICES: "all"
+      NVIDIA_DRIVER_CAPABILITIES: "utility"
+    command:
+      - "--web.listen-address=:{{ gpu_exporter_port }}"
+
+- name: Wait for GPU metrics
+  ansible.builtin.uri:
+    url: "http://localhost:{{ gpu_exporter_port }}/metrics"
+    return_content: true
+  register: gpu_exporter_metrics
+  retries: 10
+  delay: 3
+  until:
+    - gpu_exporter_metrics.status == 200
+    - "'nvidia_smi_temperature_gpu' in gpu_exporter_metrics.content"

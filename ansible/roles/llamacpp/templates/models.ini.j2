@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+# llama.cpp router presets — one section per model alias (roles/llamacpp).
+# Weights = Ollama GGUF blobs, mounted read-only at /models.
+{% for m in llamacpp_resolved_models %}
+
+# {{ m.ollama_model }}
+[{{ m.name }}]
+model = /models/models/blobs/{{ m.blob }}
+ctx-size = {{ m.ctx | default(llamacpp_ctx) }}
+flash-attn = on
+jinja = true
+{% endfor %}

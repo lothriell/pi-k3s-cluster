@@ -1,0 +1,34 @@
+---
+# Pi-hole DNS monitor configuration
+
+# ntfy server (self-hosted on athena, exposed via Cloudflare tunnel)
+ntfy_port: 8080
+ntfy_topic: "CHANGEME-use-random-topic"
+ntfy_base_url: "https://ntfy.example.com"
+ntfy_admin_user: "admin"
+ntfy_admin_password: "CHANGEME"
+
+# Pihole log path (host-mounted from Docker container)
+pihole_log_dir: /var/log/pihole
+pihole_log_file: "{{ pihole_log_dir }}/pihole.log"
+
+# Timezone to pass to the Pi-hole container. dnsmasq writes timestamps
+# in whatever TZ the container has — if unset, it defaults to UTC and
+# shows a 1-2h offset against the CET/CEST host in Grafana.
+pihole_container_tz: Europe/Bratislava
+
+# Monitor config directory
+monitor_config_dir: /etc/pihole-monitor
+
+# Alert rules file (gitignored, lives in secrets/)
+# Edit locally or directly on athena at /etc/pihole-monitor/alert-rules.conf
+monitor_alert_rules_file: "{{ playbook_dir }}/../../secrets/pihole-alert-rules.conf"
+
+# Promtail config (ships ALL logs to Loki, not just alerts)
+promtail_port: 9080
+# Pinned tag — using `:latest` risks a silent upstream change breaking the
+# Pi-hole regex pipeline (we've already burned ourselves on the
+# `action_on_failure: fudge` timestamp-corruption default — see
+# memory/feedback_promtail_pipeline_traps.md). Bump deliberately.
+# Upstream stable as of 2026-05-13: 3.5.1 (matches helm chart 6.17.1).
+promtail_image: "grafana/promtail:3.5.1"

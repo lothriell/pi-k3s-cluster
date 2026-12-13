@@ -1,0 +1,23 @@
+---
+# =============================================================================
+# Wazuh manager local rule overrides (feed noise) — 2026-11-25
+# =============================================================================
+# Re-levels known feed false positives (kernel-package CVEs, containerd rootcheck race) and registers the
+# package-shipped malicious-ioc CDB lists in ossec.conf (19 rules otherwise dropped). Originally: kernel CVEs that
+# re-fire on every kernel update) below the level-10 alert threshold.
+# Idempotent; validates with wazuh-analysisd -t and rolls back on failure; the
+# manager restarts only when the block changes. Re-run after Wazuh upgrades
+# (local_rules.xml normally survives them, but verify).
+# Details: roles/wazuh-local-rules/defaults/main.yml.
+#
+# Usage:  make wazuh-rules          (apply)
+#         make wazuh-rules-check    (show drift only; changes nothing)
+# =============================================================================
+
+- name: Wazuh manager local rule overrides
+  hosts: security_stack
+  gather_facts: false
+  become: true
+
+  roles:
+    - role: ../roles/wazuh-local-rules

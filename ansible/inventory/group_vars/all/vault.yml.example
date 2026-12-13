@@ -1,0 +1,120 @@
+---
+# Encrypted secrets — copy to vault.yml (gitignored), fill in, then run:
+#
+#     ansible-vault encrypt ansible/inventory/group_vars/all/vault.yml
+#
+# The vault password lives outside the repo at ~/.ansible/vault_pass
+# (referenced by ansible.cfg → vault_password_file). Create it with:
+#
+#     mkdir -p ~/.ansible && openssl rand -base64 32 > ~/.ansible/vault_pass && chmod 600 ~/.ansible/vault_pass
+#
+# Edit encrypted file with:  ansible-vault edit ansible/inventory/group_vars/all/vault.yml
+# View encrypted file with:  ansible-vault view ansible/inventory/group_vars/all/vault.yml
+
+# Personal user password hash (generate with: openssl passwd -6)
+password_hash: "$6$rounds=4096$salt$hash-here"
+
+# Tailscale auth key (reusable pre-auth key from Tailscale admin)
+tailscale_auth_key: "tskey-auth-..."
+
+# Pi-hole DNS monitor ntfy admin credentials
+ntfy_admin_user: "admin"
+ntfy_admin_password: "changeme-use-a-real-password"
+
+# Kubernetes Alertmanager → ntfy (dedicated write-only user)
+ntfy_alertmanager_user: "alertmanager"
+ntfy_alertmanager_password: "changeme-use-a-real-password"
+
+# Cloudflare R2 — S3 API credentials (Object Read & Write scoped to your bucket)
+r2_access_key_id: "your-r2-access-key-id"
+r2_secret_access_key: "your-r2-secret-access-key"
+
+# Backblaze B2 application key (DR-2 mirror) — restricted to b2_mirror_bucket,
+# WITHOUT bypassGovernance (Object Lock must be able to stop this key).
+b2_key_id: "your-b2-key-id"
+b2_application_key: "your-b2-application-key"
+
+# Gitea service admin (auto-created on fresh install)
+gitea_admin_user: "mygiteaadmin"
+gitea_admin_password: "changeme-use-a-real-password"
+gitea_admin_email: "admin@example.com"
+
+# Forgejo service admin (auto-created on fresh install)
+forgejo_admin_user: "forgejo_admin"
+forgejo_admin_password: "changeme-use-a-real-password"
+forgejo_admin_email: "admin@example.com"
+
+# ArgoCD admin password
+argocd_admin_password: "changeme-use-a-real-password"
+
+# Vaultwarden admin panel token (LAN-only self-hosted Bitwarden)
+# Generate: openssl rand -base64 48 | tr -d '\n=' | head -c 48
+vaultwarden_admin_token: "changeme-a-long-random-string"
+
+# Authentik (LAN-only OIDC provider — task #44 wave 1)
+# secret_key:        50 alphanumeric chars; generate with `LC_ALL=C tr -dc A-Za-z0-9 </dev/urandom | head -c 50`
+# postgres_password: 32 alphanumeric chars (no special chars to avoid postgres URL encoding traps)
+# bootstrap_*:       initial akadmin credentials, used only on first start; rotate via UI after install
+# oidc_client_secret_*: per-client shared secret; copy the matching value into Authentik's Provider config
+authentik_secret_key: "changeme-50-alphanumeric-chars-for-cookie-signing"
+authentik_postgres_password: "changeme-32-alphanumeric-chars"
+authentik_postgres_admin_password: "changeme-32-alphanumeric-chars"   # bitnami postgres superuser (separate from app user)
+authentik_bootstrap_password: "changeme-strong-password-rotate-after-install"
+authentik_bootstrap_token: "changeme-60-hex-chars"
+authentik_oidc_client_secret_grafana: "changeme-40-alphanumeric-chars"
+authentik_oidc_client_secret_argocd: "changeme-40-alphanumeric-chars"
+
+# DefectDojo (vulnerability management — playbook 21)
+# Generate alnum strings with `LC_ALL=C tr -dc A-Za-z0-9 </dev/urandom | head -c <N>`
+# admin_password:    initial admin login, honoured only on first init; rotate via UI after
+# secret_key:        128 alnum (Django SECRET_KEY)
+# aes_key:           128 alnum — NEVER rotate after first boot (encrypts stored tool creds in DB)
+# postgres_password: 32 alnum, used for both bitnami superuser + app user keys
+defectdojo_admin_password: "changeme-22-alphanumeric-chars"
+defectdojo_secret_key: "changeme-128-alphanumeric-chars"
+defectdojo_aes_key: "changeme-128-alphanumeric-chars-never-rotate"
+defectdojo_metrics_password: "changeme-32-alphanumeric-chars"
+defectdojo_postgres_password: "changeme-32-alphanumeric-chars"
+defectdojo_valkey_password: "changeme-32-alphanumeric-chars"
+# api_token: DefectDojo API v2 token for the trivy-dojo-report-operator; mint via
+# POST /api/v2/api-token-auth/ with the admin credentials (or UI → API v2 Key)
+defectdojo_api_token: "changeme-40-char-defectdojo-api-token"
+
+# NetBox (IPAM/DCIM eval — playbook 24)
+# Generate alnum strings with `LC_ALL=C tr -dc A-Za-z0-9 </dev/urandom | head -c <N>`
+# secret_key:          50+ alnum (Django SECRET_KEY)
+# superuser_password:  initial admin login, honoured only on first init; rotate via UI after
+# superuser_api_token: 40 hex (`openssl rand -hex 20`) — NB: NetBox 4.7 (v2
+#   tokens) does not seed a DB token row from this; mint API tokens via the UI
+# postgres_password:   32 alnum, used for both bitnami admin + app user keys
+netbox_secret_key: "changeme-50-alphanumeric-chars"
+netbox_superuser_password: "changeme-22-alphanumeric-chars"
+netbox_superuser_api_token: "changeme-40-hex-chars"
+netbox_postgres_password: "changeme-32-alphanumeric-chars"
+netbox_valkey_password: "changeme-32-alphanumeric-chars"
+# diode_client_secret: the "netbox-to-diode" OAuth2 client secret from the diode
+# server bootstrap (oauth2/client/client-credentials.json on the diode host)
+netbox_diode_client_secret: "changeme-from-diode-quickstart"
+
+# Diode server + orb-agent (playbook 27). On an existing host import the live
+# values with `scripts/diode-vault-snippet.sh | pbcopy`; fresh install: generate
+# (openssl rand -base64 32) — hydra/diode bootstrap the DBs + clients from them.
+diode_redis_password: "changeme"
+diode_postgres_password: "changeme"
+diode_db_password: "changeme"
+diode_hydra_db_password: "changeme"
+diode_hydra_secrets_system: "changeme-32+-chars"
+diode_ingest_client_secret: "changeme"         # orb-agent -> diode
+diode_to_netbox_client_secret: "changeme"      # diode reconciler -> NetBox plugin
+orb_snmp_community: "changeme"
+
+# Cloudflare tunnel credentials JSON — the content of ~/.cloudflared/<tunnel-id>.json on one
+# line. Optional: when set, playbook 06 uses it instead of the local file (DR: any machine
+# with the vault can redeploy the tunnel).
+# cloudflare_tunnel_credentials_json: '{"AccountTag":"...","TunnelSecret":"...","TunnelID":"..."}'
+
+# AMP (CubeCoders) API user for amp-exporter (playbook 04, tag amp-exporter). Create it by hand
+# in the controller panel: Configuration → User Management; its user permissions must ALLOW
+# `Instances.*` (all instances, so new ones are auto-discovered) and must NOT grant Settings.*.
+amp_monitor_user: "monitoring"
+amp_monitor_password: "changeme-use-a-real-password"

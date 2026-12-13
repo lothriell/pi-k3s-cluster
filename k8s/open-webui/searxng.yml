@@ -1,0 +1,146 @@
+# =============================================================================
+# SearXNG -- private meta search engine for Open WebUI web search (2026-12-08)
+# =============================================================================
+# Cluster-internal only (no Ingress): Open WebUI queries
+#   http://searxng.open-webui.svc.cluster.local:8080/search?q=<query>&format=json
+# Queries leave the cluster without account/API key; SearXNG fans out to the
+# upstream engines and merges the results.
+#
+# Apply with: make open-webui (this file is applied with open-webui.yml; the
+# searxng-secret is created only when absent — the key only signs SearXNG
+# cookies/image-proxy URLs, so a regenerated one after a rebuild is harmless).
+#
+# Image: official searxng/searxng, rolling date tags only (no GitHub releases
+# -> not in the release-watcher images.map). Bump by hand:
+#   curl -s 'https://hub.docker.com/v2/repositories/searxng/searxng/tags/latest'
+# =============================================================================
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: searxng-settings
+  namespace: open-webui
+data:
+  settings.yml: |
+    # Only overrides; everything else comes from the image's defaults.
+    use_default_settings: true
+    general:
+      instance_name: "homelab search"
+      enable_metrics: false
+    server:
+      # secret_key comes from env SEARXNG_SECRET (searxng-secret)
+      # bot limiter needs valkey and only matters for public instances
+      limiter: false
+      public_instance: false
+      image_proxy: false
+    search:
+      safe_search: 0
+      autocomplete: ""
+      # Open WebUI reads the JSON API; html stays for manual debugging
+      formats:
+        - html
+        - json
+    outgoing:
+      request_timeout: 4.0
+      max_request_timeout: 8.0
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: searxng
+  namespace: open-webui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: searxng
+  template:
+    metadata:
+      labels:
+        app: searxng
+      annotations:
+        # bump to roll the pod after a settings change (configmap is subPath-free
+        # but SearXNG reads settings only at start)
+        searxng/settings-rev: "1"
+    spec:
+      # same reason as open-webui: keep pulls off the Pi eMMC
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 977
+        runAsGroup: 977
+        fsGroup: 977
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: searxng
+          image: docker.io/searxng/searxng:2026.12.6-410179429
+          ports:
+            - containerPort: 8080
+          env:
+            - name: SEARXNG_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: searxng-secret
+                  key: secret
+            - name: SEARXNG_BASE_URL
+              value: "http://searxng.open-webui.svc.cluster.local:8080/"
+          startupProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/searxng/settings.yml
+              subPath: settings.yml
+              readOnly: true
+            - name: cache
+              mountPath: /var/cache/searxng
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: settings
+          configMap:
+            name: searxng-settings
+        - name: cache
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: searxng
+  namespace: open-webui
+spec:
+  selector:
+    app: searxng
+  ports:
+    - port: 8080
+      targetPort: 8080

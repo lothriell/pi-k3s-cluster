@@ -1,0 +1,70 @@
+---
+# Warn Valheim players before maintenance takes the server down (2026-12-04).
+#
+# Included right before the step that stops / restarts / reboots the Valheim instance (playbooks 33, 40,
+# 80, 81). Asks the server over RCON (ValheimRcon, playbook 40) how many players are online; with players
+# on, it shows a centre-screen countdown and WAITS (default 5 min → 1 min → "now"), then returns so the
+# caller goes ahead. 0 players, server not running or plugin not installed → returns at once.
+# Runs against the Valheim host whatever host includes it (delegate_to), so pve-1 can call it too.
+#
+#   include vars (all optional):
+#     valheim_warn_reason   what happens, e.g. "restarts for updates"   (default "goes down for maintenance")
+#     valheim_warn_minutes  countdown steps in minutes, descending       (default [5, 1])
+#     valheim_host          the host running SCValheim01                 (default ubuntu-g-01)
+#     valheim_warn_force    run the countdown even with 0 players (testing only)
+- name: Valheim warn — read the RCON password
+  ansible.builtin.slurp:
+    src: /home/amp/.ampdata/instances/SCValheim01/Valheim/896660/BepInEx/config/org.tristan.rcon.cfg
+  delegate_to: "{{ valheim_host | default('ubuntu-g-01') }}"
+  become: true
+  register: _vw_cfg
+  failed_when: false
+  no_log: true
+
+- name: Valheim warn — players online?
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../../scripts/valheim-rcon.py -- players"
+    executable: python3
+  environment:
+    RCON_PASSWORD: "{{ _vw_cfg.content | default('') | b64decode | regex_search('(?m)^Password = (\\S+)$', '\\1') | default([''], true) | first }}"
+  delegate_to: "{{ valheim_host | default('ubuntu-g-01') }}"
+  become: true
+  register: _vw_players
+  when: _vw_cfg.content is defined
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Valheim warn — online count
+  ansible.builtin.set_fact:
+    _vw_online: "{{ (_vw_players.stdout | default('') | regex_search('Online (\\d+)', '\\1') | default(['0'], true) | first) | int }}"
+
+- name: Valheim warn — result
+  ansible.builtin.debug:
+    msg: "Valheim: {{ _vw_online }} player(s) online{{ ' — countdown ' ~ (valheim_warn_minutes | default([5, 1]) | join('/')) ~ ' min before going ahead' if _vw_online | int > 0 else ' — no warning needed' }}"
+
+- name: Valheim warn — countdown
+  when: _vw_online | int > 0 or (valheim_warn_force | default(false) | bool)
+  block:
+    - name: Valheim warn — announce and wait
+      ansible.builtin.include_tasks: valheim-warn-step.yml
+      loop: "{{ valheim_warn_minutes | default([5, 1]) }}"
+      loop_control:
+        loop_var: _vw_min
+        index_var: _vw_idx
+
+    - name: Valheim warn — going down now
+      ansible.builtin.script:
+        cmd: "{{ playbook_dir }}/../../scripts/valheim-rcon.py -- showMessage {{ ('Server ' ~ (valheim_warn_reason | default('goes down for maintenance')) ~ ' NOW') | quote }}"
+        executable: python3
+      environment:
+        RCON_PASSWORD: "{{ _vw_cfg.content | b64decode | regex_search('(?m)^Password = (\\S+)$', '\\1') | first }}"
+      delegate_to: "{{ valheim_host | default('ubuntu-g-01') }}"
+      become: true
+      changed_when: true
+      failed_when: false
+      no_log: true
+
+    - name: Valheim warn — let the message land
+      ansible.builtin.pause:
+        seconds: 10

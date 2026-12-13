@@ -1,0 +1,73 @@
+---
+# Ollama configuration
+ollama_image: "ollama/ollama"
+# Pinned (2026-12-03). "latest" never moved: docker_image source=pull skips the pull when the
+# tag already exists locally, so the box sat on 0.20.0 (April) while upstream reached 0.40.x.
+# Bump deliberately; models pulled for newer families may need a newer Ollama.
+ollama_image_tag: "0.40.22"   # 2026-12-12: 0.40.21 → 0.40.22; 2026-12-06: 0.40.19 → 0.40.21 (model support + llama.cpp bump)
+ollama_container_name: "ollama"
+ollama_port: 11434
+ollama_data_volume: "ollama_data"
+
+# GPU settings
+ollama_nvidia_visible_devices: "all"
+ollama_flash_attention: "1"
+
+# Server settings
+ollama_host: "0.0.0.0:{{ ollama_port }}"
+ollama_keep_alive: "10m"
+ollama_num_parallel: "1"
+
+# Model to pull after deployment (Open WebUI default via the -32k preset since 2026-12-07).
+# Qwen4 MoE (56.4B total, 3B active), Q4_K_M 36 GB: best answers in the 12-07 rerun of the
+# 4-task quality test and ~91 tok/s at 32k ctx — despite running 39 % on CPU (22.9 GiB VRAM
+# + ~14 GiB system RAM while loaded). Only one Qwen4 size exists; quants small enough for
+# 24 GB are 1-2 bit (not worth it). Bench: pipeline/todo.md 2026-12-07.
+ollama_model: "qwen4:35b-a3b-q4_K_M"
+
+# All-on-GPU fallback: dense 27B with multi-token prediction, ~74-81 tok/s, 19.1 GiB,
+# 0 % spill (12-03 default). Its -32k preset stays below.
+ollama_model_fallback: "qwen3.8:27b-mtp-q4_K_M"
+
+# Extra models kept installed (pulled on deploy). qwen3.5:35b-a3b = fast option: MoE,
+# ~157-169 tok/s, 21.7 GiB, no spill — but weaker reasoning in both quality tests.
+ollama_models_extra:
+  - "qwen3.5:35b-a3b-q4_K_M"
+  # Uncensored Qwen4 (OpenUncensored, quantised by bartowski; third-party — user's choice
+  # 2026-12-07): same quality as the official build in the 12-07 test, ~110 tok/s, 38 GB.
+  - "hf.co/bartowski/OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF:Q4_K_M"
+  # Gemma 4 31B "heretic" (llmfan46 abliteration, imatrix Q4_K_M by mradermacher; Apache 2.0;
+  # 18.7 GB) — Jarvis uncensored-brain candidate, benchmarked 2026-12-12 (pipeline/todo.md).
+  - "hf.co/mradermacher/gemma-4-31B-it-uncensored-heretic-i1-GGUF:i1-Q4_K_M"
+
+# Presets = `ollama create` aliases with baked-in parameters; they share the base
+# model's blobs (no extra disk). Deployed with `--tags ollama-presets`.
+# Only for models whose context memory stays small: a dense 32B at 32k ctx would
+# spill GBs of KV cache to CPU — never set OLLAMA_CONTEXT_LENGTH globally.
+ollama_presets:
+  - name: "qwen4:35b-a3b-32k"
+    from: "qwen4:35b-a3b-q4_K_M"
+    parameters:
+      num_ctx: 32768
+  - name: "qwen3.8:27b-mtp-32k"
+    from: "qwen3.8:27b-mtp-q4_K_M"
+    parameters:
+      num_ctx: 32768
+
+# Retired models/presets: removed (`ollama rm`) when present. Deployed with
+# `--tags ollama-presets`. 2026-12-04 refresh: qwen3:32b spills 18 % to CPU at 32k
+# (10 tok/s); qwen3.5:27b and plain qwen3.8:27b are superseded by the -mtp tag; the old
+# 35b-a3b-32k preset still pinned the pre-refresh 35b-a3b blobs.
+ollama_models_absent:
+  - "qwen3:32b-q4_K_M"
+  - "qwen3.5:27b-q4_K_M"
+  - "qwen3.8:27b-q4_K_M"
+  - "qwen3.5:35b-a3b-32k"
+  - "qwen4:35b-a3b"          # 12-07 bench pull: duplicate name of the -q4_K_M tag (same blobs)
+  - "eriktonon/qwen4-uncensored:35b-a3b"   # 12-07: no thinking, T3 wrong twice; bartowski build kept instead
+
+# Whether to pull the model during deployment
+ollama_pull_model: true
+
+# Whether to also pull the fallback model
+ollama_pull_fallback: true

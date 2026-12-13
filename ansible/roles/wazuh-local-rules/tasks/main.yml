@@ -1,0 +1,108 @@
+---
+# Manages ONE marked block in local_rules.xml (blockinfile) so hand-added rules
+# elsewhere in the file survive. Validated with `wazuh-analysisd -t` before the
+# manager restart; a broken block is rolled back from the backup.
+- name: Write feed-noise override block into local_rules.xml
+  ansible.builtin.blockinfile:
+    path: /var/ossec/etc/rules/local_rules.xml
+    marker: "<!-- {mark} ANSIBLE MANAGED: wazuh-local-rules (feed-noise overrides) -->"
+    backup: true
+    block: |
+      <group name="local,vulnerability-detector,">
+        <!-- Kernel-package feed false positives: re-fire on every new kernel. -->
+        <rule id="100500" level="{{ wazuh_local_rules_quiet_level }}">
+          <if_sid>23505, 23506</if_sid>
+          <options>no_full_log</options>
+          <field name="vulnerability.cve">{{ wazuh_local_rules_kernel_cves | map('regex_replace', '^(.*)$', '^\1$') | join('|') }}</field>
+          <field name="vulnerability.package.name">{{ wazuh_local_rules_kernel_pkg_regex }}</field>
+          <description>Feed noise (kernel pkg): $(vulnerability.cve) affects $(vulnerability.package.name)</description>
+        </rule>
+      </group>
+      <group name="local,rootcheck,">
+        <!-- Rootcheck vs containerd snapshot GC race on K3s nodes (always right after a boot). Matches ONLY a
+             bare numeric snapshot dir under the K3s containerd overlayfs snapshotter; any other path keeps 521's level. -->
+        <rule id="100501" level="{{ wazuh_local_rules_quiet_level }}">
+          <if_sid>521</if_sid>
+          <regex type="pcre2">^Anomaly detected in file '{{ wazuh_local_rules_containerd_snapshot_dir | regex_escape }}/\d+'\. Hidden from stats, but showing up on readdir\.</regex>
+          <description>Rootcheck race with containerd snapshot GC on a K3s node (not a rootkit)</description>
+        </rule>
+      </group>
+  register: wazuh_local_rules_block
+
+# Stock ossec.conf ships the malicious-ioc lists unregistered (defaults: wazuh_local_rules_extra_lists).
+- name: Register the package-shipped CDB lists in ossec.conf <ruleset>
+  ansible.builtin.blockinfile:
+    path: /var/ossec/etc/ossec.conf
+    marker: "    <!-- {mark} ANSIBLE MANAGED: wazuh-local-rules (CDB lists) -->"
+    insertafter: '<list>etc/lists/security-eventchannel</list>'
+    backup: true
+    block: |
+      {% for l in wazuh_local_rules_extra_lists %}
+          <list>{{ l }}</list>
+      {% endfor %}
+  register: wazuh_local_rules_lists
+
+- name: Did anything change?
+  ansible.builtin.set_fact:
+    wazuh_local_rules_changed: "{{ wazuh_local_rules_block.changed or wazuh_local_rules_lists.changed }}"
+
+- name: Validate the ruleset (wazuh-analysisd -t)
+  ansible.builtin.command: /var/ossec/bin/wazuh-analysisd -t
+  register: wazuh_local_rules_test
+  changed_when: false
+  failed_when: false
+  when: wazuh_local_rules_changed and not ansible_check_mode
+
+- name: Roll back on validation failure
+  when:
+    - wazuh_local_rules_changed
+    - not ansible_check_mode
+    - wazuh_local_rules_test.rc != 0
+  block:
+    - name: Restore the previous local_rules.xml
+      ansible.builtin.copy:
+        src: "{{ wazuh_local_rules_block.backup_file }}"
+        dest: /var/ossec/etc/rules/local_rules.xml
+        remote_src: true
+        owner: wazuh
+        group: wazuh
+        mode: "0660"
+      when: wazuh_local_rules_block.backup_file is defined
+
+    - name: Restore the previous ossec.conf
+      ansible.builtin.copy:
+        src: "{{ wazuh_local_rules_lists.backup_file }}"
+        dest: /var/ossec/etc/ossec.conf
+        remote_src: true
+        owner: root
+        group: wazuh
+        mode: "0660"
+      when: wazuh_local_rules_lists.backup_file is defined
+
+    - name: Fail with the analysisd error
+      ansible.builtin.fail:
+        msg: "wazuh-analysisd -t rejected the change (rolled back): {{ wazuh_local_rules_test.stderr | default('') }} {{ wazuh_local_rules_test.stdout | default('') }}"
+
+- name: Restart wazuh-manager to load the rules
+  ansible.builtin.systemd:
+    name: wazuh-manager
+    state: restarted
+  when: wazuh_local_rules_changed and not ansible_check_mode
+
+# wazuh-db can silently fail to start (memory feedback_wazuh_db_boot_race).
+- name: Wait for wazuh-db + analysisd to be running
+  ansible.builtin.shell: /var/ossec/bin/wazuh-control status | grep -E "wazuh-(db|analysisd) is running" | wc -l
+  register: wazuh_local_rules_status
+  retries: 12
+  delay: 5
+  until: wazuh_local_rules_status.stdout | trim == "2"
+  changed_when: false
+  when: wazuh_local_rules_changed and not ansible_check_mode
+
+# analysisd compiles the .cdb files at start, so this runs AFTER the restart.
+- name: Every registered list loads (no "(7616) could not be loaded" from wazuh-analysisd -t)
+  ansible.builtin.shell: /var/ossec/bin/wazuh-analysisd -t 2>&1 | grep '(7616)' || true
+  register: wazuh_local_rules_unloaded
+  changed_when: false
+  failed_when: wazuh_local_rules_unloaded.stdout | trim | length > 0
+  when: wazuh_local_rules_changed and not ansible_check_mode

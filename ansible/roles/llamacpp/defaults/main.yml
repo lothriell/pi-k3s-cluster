@@ -1,0 +1,39 @@
+---
+# llama.cpp server (router mode) on the GPU box, next to Ollama (2026-12-08).
+#
+# Why: Ollama counts Qwen4's 14 GB per-layer-embedding LOOKUP table as GPU weight and spills
+# 39 % of the model to CPU (~90 tok/s); llama.cpp keeps that table mmapped in RAM and runs
+# the whole model on the 3090 (~130 tok/s, same quality). Bench: pipeline/todo.md 2026-12-08.
+#
+# Docker (official ggml-org CUDA image), pinned — CachyOS has no llama.cpp package and its
+# ollama-cuda lags upstream, so containers keep both engines independent of the distro.
+llamacpp_image: "ghcr.io/ggml-org/llama.cpp"
+llamacpp_version: "1.1.1"          # release-watcher compares this to ggml-org/llama.cpp releases
+llamacpp_image_tag: "server-cuda-v{{ llamacpp_version }}"
+llamacpp_container_name: "llama-cpp"
+llamacpp_port: 8090                # host port (container listens on 8080)
+llamacpp_config_dir: /etc/llama-cpp
+
+# Router: one model resident at a time (two Qwen4 builds don't fit 24 GB together); the
+# resident one is unloaded after idle so Ollama's models get the GPU back.
+llamacpp_models_max: 1
+llamacpp_sleep_idle_seconds: 300
+llamacpp_threads: 16               # Ryzen 9 7945HX physical cores
+# 64k since 2026-12-10: Grafana MCP tool results (Prometheus ranges) overflowed 32k mid-answer
+# (llama.cpp log: n_tokens = 32767, truncated = 1). Qwen4 has few full-attention layers, so
+# 32k → 64k costs only ~0.9 GB VRAM (21.8 → 22.7 of 24.6 GB); 128k would not fit safely.
+llamacpp_ctx: 65536
+
+# Models are served straight from Ollama's GGUF blobs (read-only mount of the Ollama volume;
+# no second copy). Each entry: router alias → Ollama model whose largest FROM blob is the
+# weights; optional `ctx` per entry (default llamacpp_ctx). The Ollama model MUST stay pulled (ollama role) — removing it deletes the blob.
+llamacpp_models:
+  - name: "qwen4-35b-a3b"
+    ollama_model: "qwen4:35b-a3b-q4_K_M"
+  - name: "qwen4-35b-a3b-uncensored"
+    ollama_model: "hf.co/bartowski/OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF:Q4_K_M"
+  # Optional per-model `ctx` overrides llamacpp_ctx. A dense 31B can't hold 64k next to its
+  # weights; Jarvis sends < 8k. Benchmark candidate 2026-12-12.
+  - name: "gemma4-31b-uncensored"
+    ollama_model: "hf.co/mradermacher/gemma-4-31B-it-uncensored-heretic-i1-GGUF:i1-Q4_K_M"
+    ctx: 16384

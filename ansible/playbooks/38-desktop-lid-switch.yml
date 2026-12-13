@@ -1,0 +1,131 @@
+---
+# =============================================================================
+# Playbook 38: lid-close suspends on the EVENT only, never on lid STATE (2026-11-29)
+# =============================================================================
+# loki (Dell, Omarchy) 2026-11-29: closed the lid at 13:58 → suspended; on open
+# the firmware never delivered the lid-OPEN event, so logind kept LidClosed=true
+# and re-suspended ~30 s after EVERY resume (logind re-checks lid state after
+# each wake, HoldoffTimeoutSec) — ~20 suspends in a row, "works 30 s–1 min,
+# screen off, power button, password again". Omarchy's idle toggle can't stop it
+# (logind lid handling isn't idle). Only a reboot reset the state.
+#
+# Fix: logind ignores the lid entirely (HandleLidSwitch*/=ignore) and the suspend
+# is fired by Hyprland's `switch:on:Lid Switch` bind — an edge, not a state, so
+# a missed open event can no longer loop. The bind runs Omarchy's own
+# omarchy-system-lid-close first (lock + clamshell reconcile, unchanged) and then
+# suspends unless an external monitor is attached (docked = clamshell, as
+# logind's HandleLidSwitchDocked=ignore did). Failure mode if the kernel ALSO
+# misses a later event: lid close doesn't suspend (stays locked) — fail-safe.
+#
+# Second finding (same evening, after the first version of this playbook): the
+# EC sends a bogus lid-CLOSED within ~1 s of every lid-OPEN, so an edge bind alone
+# re-suspended on wake (and the EC kills the internal keyboard while it thinks the
+# lid is shut). Hence the debounce in the script (close within lid_debounce_sec, 3 s, of
+# an open or a resume = ignored) and button.lid_init_state=open via tmpfiles.
+#
+# Rollback: delete the logind drop-in + `systemctl kill -s HUP systemd-logind`,
+# remove the managed block from ~/.config/hypr/bindings.lua.
+#
+# Usage: make desktop-lid-fix HOST=<laptop>
+# =============================================================================
+
+- name: Lid-close suspend via the Hyprland switch event, not logind lid state
+  hosts: desktops
+  become: true
+  gather_facts: false
+  vars:
+    lid_user_home: "/home/{{ personal_user }}"
+    lid_script: "{{ lid_user_home }}/.local/bin/lid-close-suspend"
+    lid_debounce_sec: 3   # every bounce seen was ≤1 s; 10 s swallowed a real close (18:37:09)
+  tasks:
+    - name: Omarchy host (Hyprland lid bind available)
+      ansible.builtin.command: test -x /usr/bin/omarchy-system-lid-close
+      changed_when: false
+      check_mode: false   # read-only probe
+
+    - name: logind ignores the lid switch (suspend comes from the Hyprland edge bind)
+      ansible.builtin.copy:
+        dest: /etc/systemd/logind.conf.d/90-lid-switch-event-only.conf
+        mode: "0644"
+        content: |
+          # Managed by Ansible (playbook 38). logind acts on lid STATE and re-suspends
+          # after every wake while it believes the lid is closed; a missed lid-open
+          # event (Dell firmware) turned that into a suspend loop. Hyprland's
+          # switch:on:Lid Switch bind suspends on the close EVENT instead.
+          [Login]
+          HandleLidSwitch=ignore
+          HandleLidSwitchExternalPower=ignore
+          HandleLidSwitchDocked=ignore
+      notify: Reload logind
+
+    - name: ACPI lid reported OPEN after resume (Dell _LID is stale on wake)
+      # button.lid_init_state=open — the kernel's documented setting for firmware whose
+      # _LID returns a stale "closed" on resume. Built-in module → set via sysfs at boot.
+      ansible.builtin.copy:
+        dest: /etc/tmpfiles.d/lid-init-state.conf
+        mode: "0644"
+        content: |
+          # Managed by Ansible (playbook 38)
+          w /sys/module/button/parameters/lid_init_state - - - - open
+      notify: Apply lid_init_state
+
+    - name: ~/.local/bin exists
+      ansible.builtin.file:
+        path: "{{ lid_user_home }}/.local/bin"
+        state: directory
+        owner: "{{ personal_user }}"
+        group: "{{ personal_user }}"
+        mode: "0755"
+
+    - name: Lid-close script (Omarchy lock/clamshell, then suspend unless docked)
+      ansible.builtin.copy:
+        dest: "{{ lid_script }}"
+        owner: "{{ personal_user }}"
+        group: "{{ personal_user }}"
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          # Managed by Ansible (playbook 38). Bound to Hyprland switch:on:Lid Switch.
+          # Debounce: the Dell EC follows every lid-OPEN with a bogus lid-CLOSED within
+          # ~1 s (loki 11-29: "Lid opened" + "Lid closed" same second, after a wake and
+          # also mid-session). A close that soon after an open or a resume is noise —
+          # acting on it re-suspended the box the moment it woke.
+          recent=$(journalctl -b -u systemd-logind --since "-{{ lid_debounce_sec }}s" --no-pager -q -o cat 2>/dev/null)
+          if grep -qE "Lid opened|Operation 'suspend' finished" <<<"$recent"; then
+            logger -t lid-close-suspend "ignored lid-close within {{ lid_debounce_sec }}s of open/resume (EC bounce)"
+            exit 0
+          fi
+          omarchy-system-lid-close
+          # Docked (external monitor) = clamshell mode: stay awake.
+          omarchy-hw-external-monitors && exit 0
+          logger -t lid-close-suspend "lid closed → suspend"
+          exec systemctl suspend
+
+    - name: Rebind the lid-close switch in the user's Hyprland bindings
+      ansible.builtin.blockinfile:
+        path: "{{ lid_user_home }}/.config/hypr/bindings.lua"
+        marker: "-- {mark} ANSIBLE MANAGED: lid-close suspend on the event (playbook 38)"
+        block: |
+          hl.unbind("switch:on:Lid Switch")
+          o.bind("switch:on:Lid Switch", nil, "{{ lid_script }}", { locked = true })
+      notify: Reload Hyprland
+
+  handlers:
+    - name: Apply lid_init_state
+      ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/lid-init-state.conf
+      changed_when: true
+
+    - name: Reload logind
+      # SIGHUP re-reads logind.conf.d without touching sessions.
+      ansible.builtin.command: systemctl kill -s HUP systemd-logind
+      changed_when: true
+
+    - name: Reload Hyprland
+      ansible.builtin.shell: |
+        uid=$(id -u {{ personal_user }})
+        sudo -u {{ personal_user }} env XDG_RUNTIME_DIR=/run/user/$uid hyprctl -i 0 reload
+      args:
+        executable: /bin/bash
+      register: hypr_reload
+      changed_when: true
+      failed_when: false   # no running session = picked up at next login
