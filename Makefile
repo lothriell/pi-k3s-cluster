@@ -103,6 +103,10 @@ harden-server-ssh: ## sshd key-only baseline (role ssh-hardening) on every non-d
 amp-update: ## CubeCoders AMP update on the game servers — controller first, then targets (playbook 33) — optional HOST=<name>
 	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/33-amp-update.yml $(if $(HOST),--limit $(HOST),)
 
+.PHONY: amp-watchdog
+amp-watchdog: ## Timer that restarts a crashed AMP ADS panel on the game servers (playbook 42) — optional HOST=<name>
+	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/42-amp-ads-watchdog.yml $(if $(HOST),--limit $(HOST),)
+
 .PHONY: host-monitoring
 host-monitoring: ## Standalone-host node-exporter (+ SMART on physical) for inventory group host_monitoring (playbook 36, task #87.1); then 04 --tags prometheus
 	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/36-host-monitoring.yml

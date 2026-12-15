@@ -51,12 +51,14 @@ STEP_STATE = [STATE_NAMES.index(s["state"]) for s in _SPEC["steps"]]
 S = {n: i for i, n in enumerate(STEP_NAMES)}
 PENDING, QUEUED, PREPARING, DONE, FAILED, OFFLINE = (S[n] for n in ("waiting", "queued", "preparing", "done", "failed", "offline"))
 DONE_REBOOTED, DONE_REBOOT_PENDING, DONE_POWERED_OFF = S["done · rebooted"], S["done · reboot pending"], S["done · powered off"]
-DONE_STEPS = {DONE, DONE_REBOOTED, DONE_REBOOT_PENDING, DONE_POWERED_OFF}
+SKIPPED_PRINTING = S["skipped · printing"]
+DONE_STEPS = {DONE, DONE_REBOOTED, DONE_REBOOT_PENDING, DONE_POWERED_OFF, SKIPPED_PRINTING}
 STICKY = {FAILED, OFFLINE}
 
 # First match wins; matched against the lower-cased task name. Specific phrases first
 # (several task names mention "reboot"/"drain"/"longhorn" without being that step).
 RULES = [(re.compile(rx), S[step]) for rx, step in [
+    (r"skipped — octoprint is printing", "skipped · printing"),
     (r"release_upgrade needs|one window mode", "pre-flight checks"),
     (r"fail \(no reboot\)|^hold tailscale", "PVE release upgrade"),
     (r"resolve gitea registry", "verifying"),
@@ -195,8 +197,8 @@ class CallbackModule(CallbackBase):
 
     @staticmethod
     def _done_step(h):
-        if h["step"] == DONE_REBOOT_PENDING:
-            return DONE_REBOOT_PENDING
+        if h["step"] in (DONE_REBOOT_PENDING, SKIPPED_PRINTING):
+            return h["step"]
         if h["powered_off"]:
             return DONE_POWERED_OFF
         return DONE_REBOOTED if h["rebooted"] else DONE

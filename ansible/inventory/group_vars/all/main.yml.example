@@ -49,6 +49,7 @@ sff_athena_ip: 10.0.0.30
 
 # Display/infotainment nodes
 display_rpizerow_ip: 10.0.0.60
+printer_octopi_ip: 10.0.0.61
 sff_artemis_ip: 10.0.0.31
 sff_minisforum_ip: 10.0.0.32
 

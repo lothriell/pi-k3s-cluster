@@ -33,6 +33,7 @@
     {"name": "done · reboot pending",  "state": "done",            "color": "#c8a400"},
     {"name": "failed",                 "state": "failed",          "color": "#e02f44"},
     {"name": "offline",                "state": "offline",         "color": "#646464"},
-    {"name": "done · powered off",     "state": "done",            "color": "#73bf69"}
+    {"name": "done · powered off",     "state": "done",            "color": "#73bf69"},
+    {"name": "skipped · printing",     "state": "done",            "color": "#8f7a00"}
   ]
 }

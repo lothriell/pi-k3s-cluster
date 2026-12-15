@@ -852,6 +852,11 @@
                   "text": "done · powered off",
                   "color": "#73bf69",
                   "index": 31
+                },
+                "32": {
+                  "text": "skipped · printing",
+                  "color": "#8f7a00",
+                  "index": 32
                 }
               }
             }
@@ -1343,6 +1348,11 @@
                         "text": "done · powered off",
                         "color": "#73bf69",
                         "index": 31
+                      },
+                      "32": {
+                        "text": "skipped · printing",
+                        "color": "#8f7a00",
+                        "index": 32
                       }
                     }
                   }

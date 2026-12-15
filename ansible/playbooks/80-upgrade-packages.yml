@@ -7,8 +7,9 @@
 # Phases:
 #   0. Ansible (+ brew deps) on the non-controller Mac — the controller's own is
 #      refreshed by scripts/fleet-upgrade.sh before the playbook starts
-#   1. Non-cluster hosts (parallel): gpu_servers, sff_nodes, security_stack, game_servers
-#      — mixed Ubuntu (apt) and CachyOS (pacman) handled by OS family
+#   1. Non-cluster hosts (parallel): gpu_servers, sff_nodes, security_stack, game_servers,
+#      printer_nodes — mixed Ubuntu/Raspbian (apt) and CachyOS (pacman) by OS family;
+#      the printer host is skipped while OctoPrint is printing
 #   2. K3s agents (serial=1): preserves workload availability, kubectl wait
 #   3. K3s servers (serial=1): preserves etcd quorum, kubectl wait
 #   4. Arch/CachyOS desktops (parallel): pacman -Syu + reboot
@@ -66,10 +67,38 @@
   # no kubectl/Longhorn wait — which took the node (and the only replica of
   # the Prometheus volume) down hard on 2026-07-11. Cluster members are only
   # ever touched by the serial phases below.
-  hosts: gpu_servers:sff_nodes:security_stack:game_servers:!k3s_cluster
+  hosts: gpu_servers:sff_nodes:security_stack:game_servers:printer_nodes:!k3s_cluster
   become: true
   gather_facts: true
   tasks:
+    # A reboot (or needrestart bouncing octoprint) mid-print ruins the print. OctoPrint
+    # logs every printer state change; the newest one decides. No line at all (printer
+    # never connected since the logs rotated) counts as idle.
+    - name: Skip the printer host while OctoPrint is printing
+      when: inventory_hostname in groups['printer_nodes'] | default([])
+      block:
+        - name: Last OctoPrint printer state
+          ansible.builtin.shell: |
+            cd {{ octoprint_basedir | default('/home/' ~ personal_user ~ '/.octoprint') }}/logs || exit 0
+            for f in $(ls -t octoprint.log* 2>/dev/null); do
+              line=$(zgrep -h 'monitoring state from' "$f" | tail -1)
+              [ -n "$line" ] && { echo "$line" | sed -E 's/.* to "([^"]*)".*/\1/'; exit 0; }
+            done
+            exit 0
+          register: octoprint_state
+          changed_when: false
+
+        # A real task (not just meta) so the Fleet Patching dashboard shows "skipped · printing".
+        - name: Skipped — OctoPrint is printing, next round
+          ansible.builtin.debug:
+            msg: "{{ inventory_hostname }}: printer state '{{ octoprint_state.stdout }}' → not patched"
+          when: &octoprint_busy octoprint_state.stdout is search('Printing|Paus|Resum|Starting|Finishing|Cancelling|Transferring')
+
+        - name: End this host's run (printing)
+          ansible.builtin.meta: end_host
+          when: *octoprint_busy
+
+
     # needrestart may restart docker (= the Valheim container) and a reboot may follow → warn first.
     - name: Warn Valheim players before patching the game host
       ansible.builtin.include_tasks: tasks/valheim-warn.yml

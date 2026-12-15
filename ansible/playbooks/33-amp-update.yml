@@ -51,6 +51,14 @@
         valheim_warn_reason: "restarts for an AMP update"
       when: inventory_hostname == (valheim_host | default('ubuntu-g-01'))
 
+    # The ADS watchdog (playbook 42) would restart ADS01 between stopall and startall;
+    # the pause expires on its own after 2 h if this run dies.
+    - name: Pause the ADS watchdog for the update window
+      ansible.builtin.file:
+        path: /run/amp-ads-watchdog.pause
+        state: touch
+        mode: "0644"
+
     - name: Stop all AMP instances
       ansible.builtin.command: "{{ amp_cmd }} stopall"
       changed_when: true
@@ -104,6 +112,11 @@
       register: amp_status
       changed_when: false
       failed_when: amp_status.stdout_lines | select('match', '^ADS01 ') | select('search', '✓') | list | length == 0
+
+    - name: Resume the ADS watchdog
+      ansible.builtin.file:
+        path: /run/amp-ads-watchdog.pause
+        state: absent
 
     - name: AMP version after
       ansible.builtin.slurp:

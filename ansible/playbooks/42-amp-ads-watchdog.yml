@@ -1,0 +1,144 @@
+# =============================================================================
+# Playbook 42: AMP ADS watchdog — restart a crashed ADS panel (game_servers)
+# =============================================================================
+# ampinstmgr.service is a boot one-shot: once ADS01 dies (AMP bug, e.g. the
+# 2026-12-13 DownloadFromGit "Destination is too short" crash on g-01) nothing
+# starts it again until the next reboot. Game instances keep running, but the
+# panel and the controller's view of the target are gone.
+#
+# A systemd timer runs /usr/local/sbin/amp-ads-watchdog every 2 min:
+#   - ADS01 running                         → clear state, done
+#   - ADS01 down on the FIRST check         → remember, wait for the next run
+#     (rides out AMP's own self-update/restart)
+#   - ADS01 still down on the next check    → `ampinstmgr start ADS01` in its own
+#     transient scope (not this oneshot's cgroup), then confirm it is up 30 s later
+#   - skipped while an ampinstmgr stop/start/upgrade/repair command runs
+#     or while /run/amp-ads-watchdog.pause is younger than 2 h — playbook 33
+#     sets it for the update window; a crashed run's pause expires on its own.
+# Intentional ADS stop by hand: `sudo touch /run/amp-ads-watchdog.pause` first.
+#
+# Usage:  make amp-watchdog            (all AMP hosts)
+#         make amp-watchdog HOST=<h>   (one host)
+# Logs:   journalctl -t amp-ads-watchdog
+# =============================================================================
+
+- name: AMP ADS watchdog
+  hosts: game_servers
+  become: true
+  gather_facts: false
+  vars:
+    amp_ads_instance: ADS01
+  tasks:
+    - name: Watchdog script
+      ansible.builtin.copy:
+        dest: /usr/local/sbin/amp-ads-watchdog
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          # Managed by Ansible (playbook 42). Restarts a crashed AMP ADS instance.
+          set -u
+          INST="{{ amp_ads_instance }}"
+          PAUSE=/run/amp-ads-watchdog.pause
+          STATE=/run/amp-ads-watchdog.down
+          log() { logger -t amp-ads-watchdog "$*"; }
+
+          if [ -e "$PAUSE" ] && [ -n "$(find "$PAUSE" -mmin -120)" ]; then
+            exit 0
+          fi
+          # Only real lifecycle commands count as busy. Anchored at the start of the
+          # command line so shells/sudo that merely mention ampinstmgr don't match, and
+          # AMP's own background tasks (ProcessPendingTasks, updatefirewall) never block.
+          if busy=$(pgrep -af '^(/opt/cubecoders/amp/|/usr/bin/)?ampinstmgr (--nocache )?(stopall|startall|upgradeall|upgrade|stop|start|restart|repair)( |$)'); then
+            [ -e "$STATE" ] && log "skipped, ampinstmgr busy: ${busy//$'\n'/; }"
+            exit 0
+          fi
+
+          running=$(sudo -u amp -H env TERM=xterm-256color /opt/cubecoders/amp/ampinstmgr -l 2>/dev/null |
+            awk -F'│' -v inst="$INST" '
+              /^Instance Name/ { gsub(/ /, "", $2); cur = $2 }
+              /^Running/ && cur == inst { gsub(/ /, "", $2); print $2; exit }')
+
+          case "$running" in
+            Yes) rm -f "$STATE"; exit 0 ;;
+            No) ;;
+            *) log "could not read $INST state (got '$running'), skipping"; exit 0 ;;
+          esac
+
+          if [ ! -e "$STATE" ]; then
+            touch "$STATE"
+            log "$INST is down, will start it if still down on the next check"
+            exit 0
+          fi
+
+          log "$INST still down, starting it"
+          # Own transient scope: ampinstmgr puts ADS in a tmux server, and if that
+          # server is new it would live in THIS oneshot's cgroup — systemd kills the
+          # cgroup when the script exits and ADS dies ~1 s after starting (g-02,
+          # 2026-12-13: 4 h of start/die loop).
+          if ! systemd-run --scope --collect --quiet --description="AMP $INST (started by amp-ads-watchdog)" \
+              sudo -u amp -H env TERM=xterm-256color /opt/cubecoders/amp/ampinstmgr start "$INST" >/dev/null 2>&1; then
+            log "starting $INST failed"
+            exit 1
+          fi
+          rm -f "$STATE"
+          sleep 30
+          if state_now=$(sudo -u amp -H env TERM=xterm-256color /opt/cubecoders/amp/ampinstmgr -l 2>/dev/null |
+              awk -F'│' -v inst="$INST" '
+                /^Instance Name/ { gsub(/ /, "", $2); cur = $2 }
+                /^Running/ && cur == inst { gsub(/ /, "", $2); print $2; exit }') && [ "$state_now" = Yes ]; then
+            log "$INST started and still running after 30 s"
+          else
+            log "$INST started but NOT running after 30 s (got '$state_now')"
+            exit 1
+          fi
+
+    - name: Watchdog service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/amp-ads-watchdog.service
+        mode: "0644"
+        content: |
+          # Managed by Ansible (playbook 42)
+          [Unit]
+          Description=Restart a crashed AMP ADS instance
+          After=ampinstmgr.service
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/sbin/amp-ads-watchdog
+
+    - name: Watchdog timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/amp-ads-watchdog.timer
+        mode: "0644"
+        content: |
+          # Managed by Ansible (playbook 42)
+          [Unit]
+          Description=Check the AMP ADS instance every 2 minutes
+
+          [Timer]
+          OnBootSec=5min
+          OnUnitActiveSec=2min
+
+          [Install]
+          WantedBy=timers.target
+
+    - name: Enable the timer
+      ansible.builtin.systemd_service:
+        name: amp-ads-watchdog.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Run the check once
+      ansible.builtin.systemd_service:
+        name: amp-ads-watchdog.service
+        state: started
+
+    - name: Last watchdog log lines
+      ansible.builtin.command: journalctl -t amp-ads-watchdog -n 3 --no-pager -o cat
+      register: wd_log
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ wd_log.stdout_lines | default([]) }}"
