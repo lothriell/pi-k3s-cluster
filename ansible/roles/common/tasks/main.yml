@@ -26,6 +26,21 @@
     cache_valid_time: 3600
   tags: [packages]
 
+# ufw (artemis, 2026-12-23 — the Ubuntu VMs never had it) drops Flannel VXLAN / kubelet
+# traffic; same as common-arch. Docker-published ports bypass it anyway.
+- name: Disable UFW (host firewall conflicts with K3s/Flannel)
+  ansible.builtin.systemd:
+    name: ufw
+    state: stopped
+    enabled: false
+  failed_when: false
+
+- name: ufw rules off as well (iptables chains)
+  ansible.builtin.command: ufw disable
+  register: common_ufw_disable
+  changed_when: "'disabled' in common_ufw_disable.stdout and 'already' not in common_ufw_disable.stdout"
+  failed_when: false
+
 - name: Set system timezone
   ansible.builtin.timezone:
     name: "{{ timezone | default('UTC') }}"
@@ -191,7 +206,15 @@
   notify: restart chrony
   tags: [ntp]
 
+# Bare-metal installs (artemis) have no cloud-init: skip its drop-in + template.
+- name: Check for cloud-init
+  ansible.builtin.stat:
+    path: /etc/cloud
+  register: common_cloud_dir
+  tags: [system, registry]
+
 - name: Prevent cloud-init from overwriting /etc/hosts on reboot
+  when: common_cloud_dir.stat.exists
   ansible.builtin.copy:
     dest: /etc/cloud/cloud.cfg.d/99-disable-manage-hosts.cfg
     content: |
@@ -223,6 +246,7 @@
     line: "{{ metallb_ip_range.split('-')[0] }} {{ item }}"
     state: present
   loop: "{{ cluster_service_hosts }}"
+  when: common_cloud_dir.stat.exists
   tags: [system, registry]
 
 - name: Add cluster service hosts to /etc/hosts (MetalLB Traefik IP)

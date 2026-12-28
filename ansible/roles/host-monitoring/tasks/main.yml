@@ -1,4 +1,72 @@
 ---
+# macOS hosts (odin): their own branch, then stop — everything below is apt/systemd.
+- name: macOS node-exporter + macmon
+  ansible.builtin.include_tasks: darwin.yml
+  when: ansible_os_family == "Darwin"
+
+- name: Nothing below applies to macOS
+  ansible.builtin.meta: end_host
+  when: ansible_os_family == "Darwin"
+
+# Arch-family desktops (freyr, 2026-12-23; group desktop_monitoring): node-exporter only,
+# scraped by job desktop-node, which has no down-alert (desktops get switched off).
+- name: Arch desktop node-exporter
+  when: ansible_os_family == "Archlinux"
+  block:
+    # A plain `pacman -S` on top of stale sync data is a partial upgrade; on Omarchy the
+    # system must be updated with `omarchy update` (playbook 80) first.
+    - name: Refuse with pending updates (run the fleet upgrade first)
+      ansible.builtin.shell: checkupdates 2>/dev/null | wc -l
+      register: hm_pending
+      changed_when: false
+      failed_when: hm_pending.stdout | int > 0
+
+    - name: Install prometheus-node-exporter
+      community.general.pacman:
+        name: prometheus-node-exporter
+        state: present
+
+    - name: Textfile collector directory (role node-power writes power.prom there)
+      ansible.builtin.file:
+        path: /var/lib/prometheus/node-exporter
+        state: directory
+        mode: "0755"
+
+    - name: node-exporter args (textfile collector)
+      ansible.builtin.copy:
+        dest: /etc/conf.d/prometheus-node-exporter
+        content: |
+          # Managed by Ansible (host-monitoring)
+          NODE_EXPORTER_ARGS="--collector.textfile.directory=/var/lib/prometheus/node-exporter"
+        mode: "0644"
+      register: hm_ne_args
+
+    - name: Enable node-exporter
+      ansible.builtin.systemd:
+        name: prometheus-node-exporter
+        state: "{{ 'restarted' if hm_ne_args is changed else 'started' }}"
+        enabled: true
+
+    - name: ufw active?
+      ansible.builtin.command: systemctl is-active ufw
+      register: hm_ufw
+      changed_when: false
+      failed_when: false
+
+    # Prometheus pods reach the tailnet through their node, so scrapes arrive from 100.x.
+    - name: ufw — node-exporter from the tailnet only
+      community.general.ufw:
+        rule: allow
+        port: "9100"
+        proto: tcp
+        from_ip: 100.64.0.0/10
+        comment: node-exporter (Prometheus via tailnet)
+      when: hm_ufw.stdout == "active"
+
+- name: Nothing below applies to Arch desktops
+  ansible.builtin.meta: end_host
+  when: ansible_os_family == "Archlinux"
+
 - name: Install node-exporter
   ansible.builtin.apt:
     name: prometheus-node-exporter

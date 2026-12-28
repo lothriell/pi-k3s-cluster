@@ -6,7 +6,7 @@
 # fleet-node group. Add a host: inventory group + host_monitoring_targets, then
 #   make host-monitoring && ansible-playbook ansible/playbooks/04-deploy-monitoring.yml --tags prometheus
 - name: Standalone host node-exporter
-  hosts: host_monitoring
+  hosts: host_monitoring:desktop_monitoring
   become: true
   gather_facts: true
   gather_subset: [min, virtual]

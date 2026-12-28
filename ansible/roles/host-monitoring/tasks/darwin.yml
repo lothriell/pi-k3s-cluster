@@ -1,0 +1,141 @@
+---
+# macOS branch (odin, 2026-12-20). Homebrew node_exporter + a memory textfile script +
+# macmon (Apple Silicon GPU/temps), each a root-owned LaunchDaemon so they run with no
+# login. Homebrew belongs to the personal user, so brew runs as that user.
+# Scraped like the Linux hosts: job `fleet-node` (:9100, host_monitoring_targets) and
+# job `macmon` (:9091). macmon's default port 9090 would clash with Prometheus.
+
+- name: Install node_exporter + macmon (brew, as the Homebrew owner)
+  ansible.builtin.command: "/opt/homebrew/bin/brew install {{ item }}"
+  loop: [node_exporter, macmon]
+  become_user: "{{ personal_user }}"
+  become_flags: "-H"
+  register: mac_mon_brew
+  changed_when: "'already installed' not in (mac_mon_brew.stderr + mac_mon_brew.stdout)"
+
+- name: Textfile collector directory
+  ansible.builtin.file:
+    path: "{{ mac_textfile_dir }}"
+    state: directory
+    owner: root
+    group: wheel
+    mode: "0755"
+
+# kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical. Swap and the
+# compressor matter more than RSS on a box whose GPU memory is wired system RAM.
+- name: Memory pressure textfile script
+  ansible.builtin.copy:
+    dest: /usr/local/bin/mac-memory-textfile.sh
+    owner: root
+    group: wheel
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      # Written by Ansible (host-monitoring, darwin.yml). Runs every 60 s via launchd.
+      out={{ mac_textfile_dir }}/mac_memory.prom
+      level=$(sysctl -n kern.memorystatus_vm_pressure_level)
+      swap=$(sysctl -n vm.swapusage)   # "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)"
+      tot=$(echo "$swap" | awk '{print $3}' | tr -d M)
+      used=$(echo "$swap" | awk '{print $6}' | tr -d M)
+      page=$(sysctl -n hw.pagesize)
+      comp=$(vm_stat | awk '/occupied by compressor/ {gsub(/\./,"",$NF); print $NF}')
+      wired=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
+      cat > "$out.$$" <<EOF
+      # HELP mac_memory_pressure_level kern.memorystatus_vm_pressure_level (1 normal, 2 warn, 4 critical)
+      # TYPE mac_memory_pressure_level gauge
+      mac_memory_pressure_level $level
+      # HELP mac_swap_total_bytes vm.swapusage total
+      # TYPE mac_swap_total_bytes gauge
+      mac_swap_total_bytes $(awk "BEGIN{printf \"%.0f\", $tot*1048576}")
+      # HELP mac_swap_used_bytes vm.swapusage used
+      # TYPE mac_swap_used_bytes gauge
+      mac_swap_used_bytes $(awk "BEGIN{printf \"%.0f\", $used*1048576}")
+      # HELP mac_memory_compressed_bytes pages occupied by the compressor
+      # TYPE mac_memory_compressed_bytes gauge
+      mac_memory_compressed_bytes $((comp * page))
+      # HELP mac_iogpu_wired_limit_bytes iogpu.wired_limit_mb (0 = macOS default)
+      # TYPE mac_iogpu_wired_limit_bytes gauge
+      mac_iogpu_wired_limit_bytes $((wired * 1048576))
+      EOF
+      mv "$out.$$" "$out"
+
+# launchd opens StandardErrorPath AS the job's UserName; a non-root user can't create
+# files in /var/log → the job dies with EX_CONFIG (78) and no log. Pre-create them.
+- name: Log files owned by each daemon's user
+  ansible.builtin.file:
+    path: "/var/log/{{ item.label }}.log"
+    state: touch
+    owner: "{{ item.user }}"
+    mode: "0644"
+    modification_time: preserve
+    access_time: preserve
+  loop:
+    - {label: homelab.node-exporter, user: nobody}
+    - {label: homelab.mac-memory-textfile, user: root}
+    - {label: homelab.macmon, user: root}
+  register: mac_mon_logs
+
+- name: LaunchDaemons (node_exporter, memory textfile, macmon)
+  ansible.builtin.copy:
+    dest: "/Library/LaunchDaemons/{{ item.label }}.plist"
+    owner: root
+    group: wheel
+    mode: "0644"
+    content: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <plist version="1.0">
+      <dict>
+          <key>Label</key><string>{{ item.label }}</string>
+          <key>ProgramArguments</key>
+          <array>
+      {% for a in item.args %}
+              <string>{{ a }}</string>
+      {% endfor %}
+          </array>
+          <key>UserName</key><string>{{ item.user }}</string>
+          <key>RunAtLoad</key><true/>
+      {% if item.interval is defined %}
+          <key>StartInterval</key><integer>{{ item.interval }}</integer>
+      {% else %}
+          <key>KeepAlive</key><true/>
+          <key>ThrottleInterval</key><integer>30</integer>
+      {% endif %}
+          <key>StandardErrorPath</key><string>/var/log/{{ item.label }}.log</string>
+      </dict>
+      </plist>
+  loop:
+    - label: homelab.node-exporter
+      user: nobody
+      args:
+        - /opt/homebrew/opt/node_exporter/bin/node_exporter
+        - --web.listen-address=:9100
+        - "--collector.textfile.directory={{ mac_textfile_dir }}"
+    - label: homelab.mac-memory-textfile
+      user: root
+      interval: 60
+      args: [/usr/local/bin/mac-memory-textfile.sh]
+    - label: homelab.macmon
+      user: root
+      args: [/opt/homebrew/opt/macmon/bin/macmon, serve, --port, "9091"]
+  loop_control:
+    label: "{{ item.label }}"
+  register: mac_mon_plists
+
+- name: (Re)load changed LaunchDaemons
+  ansible.builtin.shell: |
+    launchctl bootout system/{{ item.item.label }} 2>/dev/null || true
+    launchctl bootstrap system /Library/LaunchDaemons/{{ item.item.label }}.plist
+  loop: "{{ mac_mon_plists.results }}"
+  loop_control:
+    label: "{{ item.item.label }}"
+  when: item.changed or mac_mon_logs.results | selectattr('item.label', 'equalto', item.item.label) | map(attribute='changed') | first
+
+- name: Wait for node_exporter
+  ansible.builtin.uri:
+    url: http://127.0.0.1:9100/metrics
+    return_content: true
+  register: mac_ne
+  retries: 10
+  delay: 3
+  until: mac_ne.status == 200 and 'mac_memory_pressure_level' in mac_ne.content

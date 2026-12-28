@@ -1,0 +1,62 @@
+---
+# Hermes brief collector on the macmini (odin phase 5, 2026-12-23).
+#   make hermes-brief-collector
+# A LaunchDaemon (runs without a login session) starts scripts/hermes-brief-collect.py as the
+# personal user at 08:30 and 20:30 — kubeconfig, repo (Syncthing) and SSH keys live there. The
+# script gathers release digest + alerts + Wazuh + OS updates + Trivy + chart/image drift + game
+# players, redacts IPs, refuses secret-like text, and copies the file into odin's read-only Hermes
+# inbox; Hermes turns it into the 09:00 / 21:00 Telegram brief (odin repo phase5-brief.yml).
+- name: Hermes brief collector (macmini)
+  hosts: macmini
+  become: true
+  gather_facts: false
+  vars:
+    user: "{{ personal_user }}"
+    home: "/Users/{{ user }}"
+    label: homelab.hermes-brief-collect
+  tasks:
+    - name: Log file owned by the user (launchd EX_CONFIG trap)
+      ansible.builtin.file:
+        path: "{{ home }}/Library/Logs/{{ label }}.log"
+        state: touch
+        owner: "{{ user }}"
+        mode: "0644"
+        modification_time: preserve
+        access_time: preserve
+
+    - name: LaunchDaemon
+      ansible.builtin.copy:
+        dest: "/Library/LaunchDaemons/{{ label }}.plist"
+        owner: root
+        group: wheel
+        mode: "0644"
+        content: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>Label</key><string>{{ label }}</string>
+              <key>UserName</key><string>{{ user }}</string>
+              <key>ProgramArguments</key>
+              <array>
+                  <string>/opt/homebrew/bin/python3</string>
+                  <string>{{ home }}/claude/kubernetes/scripts/hermes-brief-collect.py</string>
+              </array>
+              <key>EnvironmentVariables</key>
+              <dict><key>HOME</key><string>{{ home }}</string></dict>
+              <key>StartCalendarInterval</key>
+              <array>
+                  <dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
+                  <dict><key>Hour</key><integer>20</integer><key>Minute</key><integer>30</integer></dict>
+              </array>
+              <key>StandardOutPath</key><string>{{ home }}/Library/Logs/{{ label }}.log</string>
+              <key>StandardErrorPath</key><string>{{ home }}/Library/Logs/{{ label }}.log</string>
+          </dict>
+          </plist>
+      register: plist
+
+    - name: (Re)load it
+      ansible.builtin.shell: |
+        launchctl bootout system/{{ label }} 2>/dev/null || true
+        launchctl bootstrap system /Library/LaunchDaemons/{{ label }}.plist
+      when: plist.changed

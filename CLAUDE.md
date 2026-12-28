@@ -9,6 +9,7 @@ K3s Kubernetes cluster with mixed-architecture nodes, fully automated with Ansib
 **ARM64 nodes:** 4x Raspberry Pi CM5 (16GB RAM, 32GB eMMC) — home site
 **x86 nodes:** 2x Proxmox VMs (4 vCPU, 16GB RAM, 50GB disk) — remote site, Ubuntu 24.04 LTS
 **x86 SFF:** 1x Minisforum (62GB RAM) — home site, CachyOS (Arch family); uses `roles/common-arch`
+**Storage desktop:** hel (Dell OptiPlex 7070, Omarchy) — home site K3s agent since 2026-12-23, second home Longhorn disk and a normal amd64 app node (no taint), still a usable desktop
 **Networking:** Two sites connected via UniFi Site Magic VPN
 **Users:** personal user (for bootstrap), `ansible` (service account with passwordless sudo)
 
@@ -28,11 +29,14 @@ Home Site (home subnet)                Remote Site (remote subnet)
 │ rpi-k3s-2 (control,etcd) │◄──Site Magic──►│ k3s-x86-2 (agent)    │
 │ rpi-k3s-3 (control,etcd) │    VPN         │                      │
 │ rpi-k3s-4 (agent)        │                │ wazuh-server (standalone)
-│ minisforum-c (agent,Arch)│                │
+│ minisforum-c (agent,Arch)│                │ artemis (agent, SFF)  │
+│ hel (agent, Omarchy,     │                │
+│      storage + apps)     │                │
 └──────────────────────────┘                └──────────────────────┘
 
 Other managed nodes (via Tailscale):
-  athena, artemis          — SFF PCs (Wazuh agents, Pi-hole on athena)
+  athena                   — SFF PC (Pi-hole DNS/DHCP, ntfy, watchdog: deliberately NOT a K3s node)
+  artemis                  — remote-site SFF, K3s agent since 2026-12-23 (Longhorn `storage` tag)
     (minisforum-c is a K3s agent AND the GPU/LLM box: RTX 3090, Ollama via
      Docker. The former separate "gpu-1" inventory identity was removed
      2026-07-24 — one machine, one IP.)
@@ -42,7 +46,7 @@ Other managed nodes (via Tailscale):
 
 ### Execution Flow
 
-`make all` chains every BASE build stage — the Makefile `all:` target is the authoritative stage list (`make help`). Services outside that chain (authentik, forgejo, vaultwarden, netbox, defectdojo, backup-mirror, open-webui) are the **`make services`** tier; **`make rebuild` = all + services** is the full DR rebuild.
+`make all` chains every BASE build stage — the Makefile `all:` target is the authoritative stage list (`make help`). Forgejo runs before ArgoCD because ArgoCD pulls the eve deploy repo from it. Services outside that chain (authentik, vaultwarden, netbox, defectdojo, backup-mirror, open-webui) are the **`make services`** tier; **`make rebuild` = all + services** is the full DR rebuild.
 
 **Bootstrap playbooks (00-*)** run as personal user and must be invoked separately.
 **All other playbooks** use the `ansible` service account (configured in ansible.cfg).
@@ -71,8 +75,8 @@ Developer → podman multi-arch build on Mac → push to ghcr.io (private)
   eve namespaces; PAT in vault `ghcr_token` (classic, write:packages — ghcr rejects
   fine-grained tokens). The **in-cluster Gitea registry is DEPRECATED for new pushes**
   (still running, old tags remain); future apps default to ghcr.io.
-- K8s manifests stored in Gitea repo, structured as Kustomize overlays (base + prod/test)
-- ArgoCD Application CRDs point to Gitea repo paths (git stays in-cluster; only images moved)
+- K8s manifests stored in the Forgejo repo `eve-tracking-jobs-deploy` (moved from Gitea 2026-12-24; the Gitea copy is archived), structured as Kustomize overlays (base + prod/test)
+- ArgoCD Application CRDs point to the in-cluster `forgejo-http` service URL; ArgoCD and the Image Updater write-back authenticate as the restricted Forgejo bot `argocd-bot` (write collaborator on that repo only, token in vault `forgejo_argocd_token`, secret `forgejo-repo-creds` from playbook 07) — never the Forgejo admin
 - Image Updater v1.1 uses CRDs (not annotations) to watch registry for new digests
 - Supports `--test` flag for test environment images (`:test` tag)
 
@@ -114,6 +118,8 @@ Longhorn is the default StorageClass (2 replicas). `local-path` is still availab
 
 **Single-replica disposables:** the prometheus-server volume deliberately runs `numberOfReplicas=1` (regenerable TSDB; its 72G on-disk snapshot chain filled x86-1 to NodeDiskFull, 2026-08-23→25). Enforced volume-level by the `single_replica_pvcs` guard in `11-configure-backups.yml` (runs with `make backup` / `make backup-relabel`), because the `longhorn-storage` SC provisions 2 replicas and `storageClassName` is immutable on a live PVC.
 
+**Home-only pairs (2026-12-23):** Longhorn tag `home-storage` = minisforum-c + hel (tags codified in `11-configure-backups.yml`). The `home_pair_pvcs` guard in `11-configure-backups.yml` (eve prod/test, DefectDojo pg + media) sets `nodeSelector: [home-storage]` + `replicaZoneSoftAntiAffinity: enabled` on every run, so both copies stay on the LAN: rebuilds ~40-60 MB/s instead of ~1 MB/s over Site Magic (existing replicas are NOT moved by the selector — N→N+1 dance after a restore). Their pods, plus Open WebUI (+ SearXNG, mcp-grafana) and Authentik, carry a preferred nodeAffinity `topology.kubernetes.io/zone=home`; the scheduler never rebalances on its own, so a drain/reschedule can still land them remote when home is full. hel is a desktop: Omarchy updates go through `omarchy update` (playbook 80 Phase 2 via `tasks/arch-upgrade.yml`; Phase 4 and playbook 25 skip K3s nodes), and it needs `kernel_reboot_type: pci` (ACPI reset hangs the OptiPlex after shutdown).
+
 ### Longhorn Backup Labeling Needs PVCs To Exist
 The `critical-backup` RecurringJob processes only volumes labeled `recurring-job-group.longhorn.io/critical=enabled`. Labels are applied by `11-configure-backups.yml` Play 2 looking up each PVC in `critical_pvcs:`. **If a PVC doesn't exist when the playbook runs, it gets silently skipped** (the lookup returns empty, the label task is skipped via `when:`). On `make all` the chain runs `backup` BEFORE services come up, so the second-pass `make backup-relabel` at the end of `all` is what actually applies labels to PVCs that materialised during service deploy. **After any one-off stateful service deploy** (`make vaultwarden`, `make forgejo`, etc.), run `make backup-relabel` so the new PVC enrols into nightly R2 backups. The playbook surfaces a `MISSING critical PVC` debug line for any unlabeled entry — watch for these in playbook output.
 
@@ -152,6 +158,7 @@ Node-exporter is scraped by a dedicated `node-exporter` job in `extraScrapeConfi
 - Playbook: `ansible/playbooks/09-deploy-ollama.yml` (targets `gpu_servers` group — which contains minisforum-c)
 - Role: `ansible/roles/ollama/` (Docker + NVIDIA runtime)
 - Proxied into K8s via `ollama-external` Service/Endpoints in `k8s/ingress/local-ingress.yml`
+- **Port guard** (2026-12-21, role `llm-port-guard`, playbook 09 `--tags llm-port-guard`): Ollama :11434 and llama.cpp :8090 have no auth and Docker publishes them past any host firewall (ufw stays off on this node), so a `DOCKER-USER` chain `LLM-PORT-GUARD` drops NEW connections unless the source is in `llm_api_allowed_cidrs` (pods, both cluster subnets, tailnet; tailnet clients behind the subnet routers arrive from the home cluster subnet). Re-applied after every Docker start by `llm-port-guard.service`; drops logged as `llm-port-guard drop:` in the kernel log. Home-LAN hosts (odin, desktops) are refused; use the tailnet or `ollama.<local_domain>`
 - Accessible at `ollama.<local_domain>` through Traefik
 - Ollama image pinned (`ollama_image_tag`, release-watcher flags new releases) — `:latest` never re-pulls
 - Models (refresh 2026-12-04; qwen4:35b-a3b Q4_K_M added + default 2026-12-07 — best in the 4-task test, ~91 tok/s; uncensored Qwen4 = bartowski OpenUncensored Q4_K_M in `ollama_models_extra`, same quality, ~110 tok/s): qwen3.8:27b-mtp Q4_K_M (dense + multi-token prediction, all-GPU fallback, ~77 tok/s, 100 % GPU at 32k), qwen3.5:35b-a3b Q4_K_M (MoE, fast option ~160 tok/s, weaker reasoning), gemma4:31b (concise alternative, tight in 24 GB). Retired models live in `ollama_models_absent` (removed on deploy)
@@ -161,7 +168,7 @@ Node-exporter is scraped by a dedicated `node-exporter` job in `extraScrapeConfi
 - Role `ansible/roles/llamacpp` (playbook 09 `--tags llamacpp`): official `ghcr.io/ggml-org/llama.cpp:server-cuda-v<llamacpp_version>` (pinned; release-watcher 4d), container `llama-cpp`, host :8090, **router mode** — `/etc/llama-cpp/models.ini` presets, `--models-max 1` (one model in VRAM; switching ≈ 5 s), `--sleep-idle-seconds 300` (idle model leaves VRAM so Ollama models get the GPU)
 - Serves **Ollama's own GGUF blobs** read-only (`ollama_data` volume → `/models`); the role resolves each `llamacpp_models` entry to the largest FROM blob of its Ollama model, so those Ollama models must stay pulled
 - Why: Qwen4's GGUF holds a 14 GB `per_layer_token_embd` lookup table; Ollama counts it as GPU weight and spills 39 % to CPU (~90 tok/s), llama.cpp keeps it mmapped in RAM → whole model on the 3090, **~130 tok/s**, same quality. Other models gain little or lose (gemma4 −40 %, qwen3.8 only with `--spec-type draft-mtp`) → they stay on Ollama. Bench: `pipeline/todo.md` 2026-12-08
-- Models: `qwen4-35b-a3b` (**Open WebUI default**) and `qwen4-35b-a3b-uncensored` (bartowski build). Cluster-internal only: Service/Endpoints `llamacpp-external` (default ns, `local-ingress.yml.j2`), no Ingress (router mode has no auth). Open WebUI OpenAI connection → `http://llamacpp-external.default.svc.cluster.local:8090/v1` (live DB config; env in the manifest seeds a fresh DB)
+- Models: `qwen4-35b-a3b` (**Open WebUI default**) and `qwen4-35b-a3b-uncensored` (bartowski build). No Ingress (router mode has no auth): reached in-cluster via Service/Endpoints `llamacpp-external` (default ns, `local-ingress.yml.j2`), and directly on :8090 only from the sources in the port guard below. Open WebUI OpenAI connection → `http://llamacpp-external.default.svc.cluster.local:8090/v1` (live DB config; env in the manifest seeds a fresh DB)
 - Boot guard `llama-cpp-portfix.service` (same Docker 29 port-rule race as Ollama)
 - GPU metrics: `nvidia_gpu_exporter` container (role `gpu-exporter`, `make gpu-exporter`) on host network :9835 → Prometheus job `gpu`, alert group `gpu` (temps vs the card's own thresholds, HW throttling, VRAM)
 
@@ -174,13 +181,14 @@ Node-exporter is scraped by a dedicated `node-exporter` job in `extraScrapeConfi
 - Pinned to amd64 nodes (`nodeSelector`) since 2026-09-11 — ~4 GB unpacked image, see the leaked-layers quirk
 - `ENABLE_SIGNUP` is `"false"` in the manifest (admin exists); on a fresh cluster set it to `"true"` for the first signup, then back
 - Needs ~1Gi memory limit (OOMKills at 512Mi on ARM64)
+- Embeddings (knowledge search): Ollama `nomic-embed-text:v1.5` (in `ollama_models_extra`; live `rag.embedding_model`, env seeds a fresh DB; query/content prefixes `search_query: ` / `search_document: ` via env). Since 2026-12-21 — before, the image default `sentence-transformers/all-MiniLM-L6-v2` was sent to Ollama and every knowledge search 404'd. Duplicate Ollama-side models (`qwen4:35b-a3b-q4_K_M`, `qwen4:35b-a3b-32k`, bartowski Qwen4, qwen3.8 base) are hidden in Open WebUI (model `meta.hidden`), not deleted — llama.cpp reads their blobs
 - Accessible at `chat.<local_domain>` through Traefik
 - **Web search** (2026-12-08): SearXNG in the same namespace (`k8s/open-webui/searxng.yml`, official image pinned to a date tag — no GitHub releases, so not in release-watcher; bump by hand), cluster-internal only, netpol `searxng-from-open-webui`. Open WebUI engine `searxng` (live DB config); Qwen4 models on Native function calling call `search_web`/`fetch_url` themselves when the chat's web-search toggle is on. Built-in tools are only injected for UI requests (with `session_id`), so plain `/api/chat/completions` calls never search. Wikipedia/Wikidata/OSM engines are off (they need `general.contact_url`). Code interpreter (Pyodide, in-browser) is on
-- **Grafana MCP** (2026-12-10): `k8s/open-webui/mcp-grafana.yml` (official `grafana/mcp-grafana`, release-watched), `make grafana-mcp` (playbook 41: Secret from vault `grafana_mcp_token` = token of Grafana service account `mcp-grafana`, role **Viewer**, created by hand in Grafana — recreate after a fresh Grafana DB). Read-only twice (`--disable-write` + Viewer); tools narrowed to `datasource,prometheus,loki,alerting` (default 64 tools ≈ 11k+ tokens and include the unscoped `grafana_api_request`). No caller auth — the netpol `mcp-grafana-from-open-webui` is the access control (startup logs one expected SECURITY line); Grafana admits it on :3000 via `monitoring.yml`. Open WebUI: tool server `server:mcp:grafana` (live DB config), default-on for `qwen4-35b-a3b` only (model `meta.toolIds`), not the uncensored model. Tool output is big → llama.cpp ctx raised to 64k
+- **Grafana MCP** (2026-12-10): `k8s/open-webui/mcp-grafana.yml` (official `grafana/mcp-grafana`, release-watched), `make grafana-mcp` (playbook 41: Secret from vault `grafana_mcp_token` = token of Grafana service account `mcp-grafana`, role **Viewer**, created by hand in Grafana — recreate after a fresh Grafana DB). Read-only twice (`--disable-write` + Viewer); tools narrowed to `datasource,prometheus,loki,alerting` (default 64 tools ≈ 11k+ tokens and include the unscoped `grafana_api_request`). Caller auth since 2026-12-21: bearer token `MCP_GRAFANA_SERVER_TOKEN` (vault `grafana_mcp_server_token`, Secret key `server-token`); playbook 41 also writes it into Open WebUI's `server:mcp:grafana` connection (auth_type bearer, DB row `tool_server.connections`) and restarts Open WebUI when it changed. Plus the netpol `mcp-grafana-from-open-webui`; Grafana admits it on :3000 via `monitoring.yml`. Open WebUI: tool server `server:mcp:grafana` (live DB config), default-on for `qwen4-35b-a3b` only (model `meta.toolIds`), not the uncensored model. Tool output is big → llama.cpp ctx raised to 64k. Since 2026-12-21 `qwen4-35b-a3b` has a system prompt (model `params.system`, live DB) saying alerting is Prometheus/Alertmanager: the `grafana_alerting_*` tools only see the (empty) Grafana-managed rules, so it should query `ALERTS` / `ALERTS_FOR_STATE` for firing history
 
 ## Pi-hole DNS Monitoring
 
-Two-level monitoring: Promtail→Loki log retention (14 days, Grafana-searchable) + a Python script on athena pushing real-time pattern-matched alerts via ntfy. Architecture, alert-rule format/editing, and deployment live in the `pihole-monitor` skill (`.claude/skills/pihole-monitor/SKILL.md`).
+Two-level monitoring: Promtail→Loki log retention (10 days, Grafana-searchable) + a Python script on athena pushing real-time pattern-matched alerts via ntfy. Architecture, alert-rule format/editing, and deployment live in the `pihole-monitor` skill (`.claude/skills/pihole-monitor/SKILL.md`).
 
 ## Network Layout
 
@@ -225,7 +233,7 @@ All IPs are configured in `ansible/inventory/hosts.yml` and `group_vars/all/main
 
 Gitea and ArgoCD credentials are defined in `group_vars/all/vault.yml` (Ansible Vault encrypted, gitignored) and auto-created on deploy:
 - **Gitea:** Admin account created via `--set gitea.admin.*` on fresh install (playbook 05). Skipped on upgrades (user already exists in SQLite DB).
-- **ArgoCD:** Fixed admin password via bcrypt hash in `--set configs.secret.argocdServerAdminPassword`. Gitea repo secret auto-created.
+- **ArgoCD:** Fixed admin password via bcrypt hash in `--set configs.secret.argocdServerAdminPassword`. Forgejo repo secret (bot token) auto-created.
 - **Grafana:** admin / admin (hardcoded in values file, change after first login)
 - **Open WebUI:** First signup becomes admin. Disable signup after: `kubectl set env deployment/open-webui -n open-webui ENABLE_SIGNUP=false`
 - **Wazuh:** Credentials shown during install (stored on Wazuh VM)

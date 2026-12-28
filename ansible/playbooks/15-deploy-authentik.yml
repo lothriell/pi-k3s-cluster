@@ -21,7 +21,7 @@
   become: false
 
   vars:
-    authentik_chart_version: "2026.11.0"   # 2026-12-06: 2026.8.7 → 2026.11.0 (minor: base_url now required — already --set; GeoIP → bundled DB-IP; no RAC/SAML/Entra/custom mappings here; read-only role 0 members). 2026-11-29: 2026.8.6 → 2026.8.7 (patch + security backports; render = checksum only)
+    authentik_chart_version: "2026.11.1"   # 2026-12-20: 2026.11.0 → 2026.11.1 (patch). 2026-12-06: 2026.8.7 → 2026.11.0 (minor: base_url now required — already --set; GeoIP → bundled DB-IP; no RAC/SAML/Entra/custom mappings here; read-only role 0 members). 2026-11-29: 2026.8.6 → 2026.8.7 (patch + security backports; render = checksum only)
     authentik_values: "{{ playbook_dir }}/../../k8s/authentik/values-authentik.yml"
 
   tasks:
@@ -145,6 +145,6 @@
             4. Repeat for ArgoCD:
                Client ID: argocd
                Client Secret: from vault.yml (authentik_oidc_client_secret_argocd)
-               Redirect URI: http://argocd.{{ local_domain }}/auth/callback
+               Redirect URI: https://argocd.{{ local_domain }}/auth/callback
             5. Re-deploy Grafana (careful: RWO PVC; do NOT run `make monitoring`)
                and ArgoCD with the OIDC config blocks added to their values files.

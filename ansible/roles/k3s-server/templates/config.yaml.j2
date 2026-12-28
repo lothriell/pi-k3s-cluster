@@ -46,5 +46,8 @@ etcd-s3-folder: "k3s-etcd-snapshots"
 # orphaning the .part snapshot and skipping the S3 upload (2026-07-26 06:00,
 # rpi-k3s-3). NOTE: k3s interprets this cron in node-local time.
 etcd-snapshot-schedule-cron: "{{ groups['k3s_server'].index(inventory_hostname) * 20 }} */6 * * *"
-etcd-snapshot-retention: 12
+# Retention 12 → 6 on 2026-12-18: 12 × ~310 MB = 3.7 GB per Pi eMMC (rpi-k3s-1 hit
+# NodeDiskFull). 6 per server = 1.5 days each; staggered servers still give a
+# snapshot every 2 h cluster-wide; S3 keeps its own newest copies.
+etcd-snapshot-retention: 6
 {% endif %}

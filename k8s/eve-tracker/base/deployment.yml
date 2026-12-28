@@ -23,10 +23,10 @@ spec:
       nodeSelector:
         kubernetes.io/arch: arm64
       imagePullSecrets:
-        - name: gitea-registry
+        - name: ghcr-registry
       containers:
         - name: backend
-          image: gitea.yourdomain.com/CHANGEME/eve-tracking-jobs-backend:latest
+          image: ghcr.io/CHANGEME/eve-tracking-jobs-backend:latest
           ports:
             - containerPort: 3001
           env:
@@ -89,10 +89,10 @@ spec:
       nodeSelector:
         kubernetes.io/arch: arm64
       imagePullSecrets:
-        - name: gitea-registry
+        - name: ghcr-registry
       containers:
         - name: frontend
-          image: gitea.yourdomain.com/CHANGEME/eve-tracking-jobs-frontend:latest
+          image: ghcr.io/CHANGEME/eve-tracking-jobs-frontend:latest
           ports:
             - containerPort: 80
           volumeMounts:

@@ -67,7 +67,10 @@
   # no kubectl/Longhorn wait — which took the node (and the only replica of
   # the Prometheus volume) down hard on 2026-07-11. Cluster members are only
   # ever touched by the serial phases below.
-  hosts: gpu_servers:sff_nodes:security_stack:game_servers:printer_nodes:!k3s_cluster
+  # windows_wsl_nodes (thorwsl) since 2026-12-21: apt only, never rebooted here: a WSL
+  # "reboot" just stops the instance until Windows starts it again, and its kernel comes
+  # from Windows (no /boot/vmlinuz-*), so the kernel-drift check below would always fire.
+  hosts: gpu_servers:sff_nodes:security_stack:game_servers:printer_nodes:windows_wsl_nodes:!k3s_cluster
   become: true
   gather_facts: true
   tasks:
@@ -114,6 +117,13 @@
         autoclean: yes
       when: ansible_os_family == 'Debian'
 
+    # Separate task: `clean` inside the upgrade task runs BEFORE the download. 2.3 GB of old
+    # .debs per Pi pushed rpi-k3s-1 over the 75% image-gc threshold (2026-12-27).
+    - name: Empty the apt package cache
+      ansible.builtin.apt:
+        clean: yes
+      when: ansible_os_family == 'Debian'
+
     - name: pacman -Syu (Arch family)
       community.general.pacman:
         update_cache: yes
@@ -144,7 +154,15 @@
         reboot_timeout: 600
       when:
         - ansible_os_family == 'Debian'
+        - inventory_hostname not in groups['windows_wsl_nodes'] | default([])
         - reboot_required_deb.stat.exists or (newest_kernel.stdout | default(ansible_kernel)) != ansible_kernel
+
+    - name: WSL restart needed — run `wsl --shutdown` on the Windows host
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: reboot-required is set; restart it from Windows with `wsl --shutdown`"
+      when:
+        - inventory_hostname in groups['windows_wsl_nodes'] | default([])
+        - reboot_required_deb.stat.exists | default(false)
 
     - name: Reboot Arch family unconditionally (kernel/module drift risk)
       ansible.builtin.reboot:
@@ -183,10 +201,14 @@
         autoclean: yes
       when: ansible_os_family == 'Debian'
 
-    - name: pacman -Syu (Arch family)
-      community.general.pacman:
-        update_cache: yes
-        upgrade: yes
+    - name: Empty the apt package cache
+      ansible.builtin.apt:
+        clean: yes
+      when: ansible_os_family == 'Debian'
+
+    # Omarchy agents (hel, 2026-12-23) must go through `omarchy update` — shared with Phase 4.
+    - name: Arch upgrade (omarchy update -y on Omarchy, pacman -Syu otherwise)
+      ansible.builtin.include_tasks: tasks/arch-upgrade.yml
       when: ansible_os_family == 'Archlinux'
 
     - name: AUR wazuh-agent (Arch family; capped at the manager version)
@@ -407,6 +429,10 @@
         autoremove: yes
         autoclean: yes
 
+    - name: Empty the apt package cache
+      ansible.builtin.apt:
+        clean: yes
+
     - name: Check reboot-required
       ansible.builtin.stat:
         path: /var/run/reboot-required
@@ -584,76 +610,13 @@
       changed_when: false
 
 - name: Phase 4 — Arch/CachyOS desktops (parallel)
-  hosts: desktops
+  # Desktops that are also K3s nodes (hel, 2026-12-23) are patched in Phase 2 with a drain;
+  # rebooting them here would skip it.
+  hosts: desktops:!k3s_cluster
   become: true
   tasks:
-    # Omarchy 4.x refuses a direct `pacman -Syu` (pre-transaction hook
-    # omarchy-update-pacman-guard, 2026-10-17) — it must go through
-    # `omarchy update`, which also snapshots, migrates the user's ~/.config,
-    # runs post-update hooks (our os-release masquerade) and updates AUR + mise.
-    # `-y` is its unattended mode (no prompts; the final reboot `gum confirm`
-    # declines without a TTY). It acts on $HOME, so it runs as the desktop user,
-    # and calls sudo inside — that user's sudo needs a password, so a NOPASSWD
-    # drop-in exists ONLY for the duration of the run (removed in `always`).
-    - name: Omarchy desktop?
-      ansible.builtin.stat:
-        path: /usr/bin/omarchy-update
-      register: omarchy_update_bin
-
-    - name: omarchy update -y (as the desktop user)
-      when: omarchy_update_bin.stat.exists
-      block:
-        - name: Temporary NOPASSWD sudo for the desktop user
-          ansible.builtin.copy:
-            dest: /etc/sudoers.d/zz-ansible-omarchy-update
-            # verifypw=any: omarchy-update-stay-awake runs `sudo -v`, which by
-            # default still prompts unless EVERY entry for the user is NOPASSWD
-            # (the user's own `ALL=(ALL) ALL` line isn't) — freyr 2026-10-17.
-            content: |
-              Defaults:{{ personal_user }} verifypw=any
-              {{ personal_user }} ALL=(ALL) NOPASSWD: ALL
-            owner: root
-            group: root
-            mode: "0440"
-            validate: visudo -cf %s
-
-        - name: omarchy update -y
-          ansible.builtin.shell: |
-            uid=$(id -u {{ personal_user }})
-            # `gum confirm` (orphan packages, "reboot?") ignores -y and opens
-            # /dev/tty directly, so it hangs forever whenever ANY tty exists:
-            # omarchy's own `script` wrapper (skipped via OMARCHY_UPDATE_LOGGED=1)
-            # AND the pty Ansible's ssh allocates (freyr + loki 2026-10-17).
-            # setsid → no controlling terminal → /dev/tty fails → gum declines.
-            # `cd ~` first: sudo keeps the cwd of the ansible user (/home/ansible,
-            # 0700), and a `find` in a migration that cannot restore its cwd exits non-zero →
-            # "Something went wrong during the update!" (freyr 2026-11-29, the
-            # "Remove the files the 4.0 notification engine left behind" migration).
-            # WAYLAND_DISPLAY: the update restarts the shell via omarchy-restart-shell, which
-            # launches the quickshell restart-cover with OUR env; without a Wayland socket Qt
-            # qFatal()s → SIGABRT + "Process crashed" notifications (2 per restart, freyr
-            # 2026-12-07, omacom/omarchy#21721; PRs #21743/#21050 unmerged). Pass the socket of the live
-            # session if there is one; no session → leave it unset (nobody sees it).
-            # Remove once a fix for #21721 ships in the omarchy package.
-            wl=$(ls /run/user/$uid 2>/dev/null | grep -E '^wayland-[0-9]+$' | head -n1)
-            exec setsid -w sudo -u {{ personal_user }} -H env XDG_RUNTIME_DIR=/run/user/$uid \
-              DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus OMARCHY_UPDATE_LOGGED=1 \
-              ${wl:+WAYLAND_DISPLAY=$wl} \
-              bash -lc 'cd ~ && omarchy update -y' </dev/null
-          register: omarchy_update
-          changed_when: "'there is nothing to do' not in omarchy_update.stdout"
-      always:
-        - name: Remove the temporary sudo drop-in
-          ansible.builtin.file:
-            path: /etc/sudoers.d/zz-ansible-omarchy-update
-            state: absent
-
-    - name: pacman -Syu
-      community.general.pacman:
-        update_cache: yes
-        upgrade: yes
-      register: desktop_pacman
-      when: not omarchy_update_bin.stat.exists
+    - name: Arch upgrade (omarchy update -y on Omarchy, pacman -Syu otherwise)
+      ansible.builtin.include_tasks: tasks/arch-upgrade.yml
 
     - name: AUR wazuh-agent (capped at the manager version)
       ansible.builtin.include_tasks: tasks/aur-wazuh-agent.yml

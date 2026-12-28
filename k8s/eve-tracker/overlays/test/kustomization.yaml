@@ -9,7 +9,7 @@ resources:
   - secret.yml
 
 images:
-  - name: gitea.example.local/CHANGEME/eve-tracking-jobs-backend
+  - name: ghcr.io/CHANGEME/eve-tracking-jobs-backend
     newTag: test
-  - name: gitea.example.local/CHANGEME/eve-tracking-jobs-frontend
+  - name: ghcr.io/CHANGEME/eve-tracking-jobs-frontend
     newTag: test

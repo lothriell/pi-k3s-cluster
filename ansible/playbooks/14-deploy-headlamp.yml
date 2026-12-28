@@ -13,7 +13,7 @@
 
   vars:
     # Pinned 2026-11-29 (DR-5 pre-drill): was unpinned = whatever the repo had at rebuild time.
-    headlamp_chart_version: "0.46.0"
+    headlamp_chart_version: "0.47.0"
     headlamp_values: "{{ playbook_dir }}/../../k8s/headlamp/values-headlamp.yml"
 
   tasks:

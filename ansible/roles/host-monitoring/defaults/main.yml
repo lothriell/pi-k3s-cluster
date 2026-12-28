@@ -4,3 +4,6 @@
 # host_monitoring_targets). SMART textfile collector only on physical hosts —
 # VMs' "disks" are the hypervisor's (pve-1 has its own smartmon, playbook 35).
 host_monitoring_smartmon: "{{ ansible_virtualization_role | default('host') != 'guest' }}"
+
+# macOS: node_exporter textfile directory (darwin.yml)
+mac_textfile_dir: /usr/local/var/node_exporter/textfile

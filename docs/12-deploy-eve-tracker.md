@@ -22,8 +22,8 @@ Internet ──► Cloudflare ──► Tunnel ─┤──► cloudflared ─�
 
 | Component | Namespace | Image | Notes |
 |-----------|-----------|-------|-------|
-| Backend | eve-tracker | `gitea.yourdomain.local/user/app-backend` | Express.js + SQLite |
-| Frontend | eve-tracker | `gitea.yourdomain.local/user/app-frontend` | React + Nginx proxy |
+| Backend | eve-tracker | `ghcr.io/user/app-backend` | Express.js + SQLite |
+| Frontend | eve-tracker | `ghcr.io/user/app-frontend` | React + Nginx proxy |
 | Cloudflared | cloudflare | `cloudflare/cloudflared:latest` | 2 replicas |
 
 ## Deployment Pipeline
@@ -36,12 +36,12 @@ Developer pushes code
         │
         ├── podman build ./backend  (ARM64 native, ~15-30s)
         ├── podman build ./frontend (ARM64 native, ~15-30s)
-        ├── podman push --tls-verify=false → Gitea registry (HTTP)
+        ├── podman push → ghcr.io
         │
         ▼
 ArgoCD Image Updater (polls every 2 min)
         │
-        ├── Detects new image digest in Gitea container registry
+        ├── Detects new image digest on ghcr.io
         ├── Updates ArgoCD Application spec with new digest
         │
         ▼
@@ -69,7 +69,7 @@ ArgoCD syncs deployment
 
 | Repo | Contents |
 |------|----------|
-| `user/app-k8s` (Gitea, in-cluster) | K8s manifests + kustomization.yaml — ArgoCD watches this |
+| `user/app-k8s` (Forgejo, in-cluster) | K8s manifests + kustomization.yaml — ArgoCD watches this |
 | `app-source` (GitHub) | Application source code |
 
 ## Authentication
@@ -89,35 +89,30 @@ EVE SSO-only (no local accounts). OAuth2 PKCE flow:
 Created manually via kubectl:
 
 ```bash
-# Gitea registry imagePullSecret (for K8s to pull images)
-kubectl create secret docker-registry gitea-registry \
+# ghcr.io imagePullSecret (for K8s to pull images)
+kubectl create secret docker-registry ghcr-registry \
   -n eve-tracker \
-  --docker-server=gitea.yourdomain.local \
-  --docker-username=YOUR_USER \
-  --docker-password=YOUR_GITEA_ACCESS_TOKEN
+  --docker-server=ghcr.io \
+  --docker-username=YOUR_GITHUB_USER \
+  --docker-password=YOUR_GHCR_PAT
 
-# Gitea registry secret for Image Updater (in argocd namespace)
-kubectl create secret generic gitea-registry-creds -n argocd \
-  --from-literal=username=YOUR_USER \
-  --from-literal=password=YOUR_GITEA_ACCESS_TOKEN
-
-# RBAC for Image Updater to read imagePullSecret
-kubectl create role gitea-registry-reader -n eve-tracker \
-  --verb=get --resource=secrets --resource-name=gitea-registry
-kubectl create rolebinding argocd-image-updater-registry -n eve-tracker \
-  --role=gitea-registry-reader --serviceaccount=argocd:argocd-image-updater
+# Image Updater reads its ghcr.io credentials from GHCR_CREDS in
+# k8s/argocd/values-image-updater.yml (no separate secret or RBAC).
 ```
 
-## Gitea Access Tokens
+## Access Tokens
 
-| Token Name | Scopes | Used By |
+| Token | Scopes | Used By |
 |------------|--------|---------|
-| `k8s-registry` | `read:package` | imagePullSecret for K8s nodes |
-| `k8s-push` | `write:repository`, `write:package` | deploy-k8s.sh, pushing manifests to Gitea |
+| GitHub PAT (classic) | `write:packages` | deploy-k8s.sh pushes, imagePullSecret, Image Updater polling |
+| Forgejo bot token | `write:repository`, deploy repo only | ArgoCD clone + Image Updater write-back |
 
 ---
 
 # Issues Encountered During Deployment
+
+> History from the Gitea era. Images are on ghcr.io since 2026-08-30 and the
+> deploy repo is on Forgejo since 2026-12-24.
 
 ## 1. Podman defaults to HTTPS for registry
 

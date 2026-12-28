@@ -11,6 +11,8 @@
 #
 # llama.cpp router only (Qwen4 on llama.cpp, 2026-12-08): --tags llamacpp  (needs the Ollama models)
 #
+# Source allowlist for :8090/:11434 (no auth on either API): --tags llm-port-guard
+#
 # Pull both primary and fallback models:
 #   ansible-playbook ansible/playbooks/09-deploy-ollama.yml -e ollama_pull_fallback=true
 
@@ -26,3 +28,5 @@
       tags: [llamacpp]
     - role: ../roles/gpu-exporter
       tags: [gpu-exporter]
+    - role: ../roles/llm-port-guard
+      tags: [llm-port-guard]

@@ -26,7 +26,7 @@ metadata:
 spec:
   replicas: 1
   # RWO Longhorn PVC: RollingUpdate deadlocks on the volume — Recreate, like
-  # every other single-replica stateful app here (gitea, grafana, vaultwarden).
+  # every other single-replica stateful app here (forgejo, grafana, vaultwarden).
   strategy:
     type: Recreate
   selector:
@@ -43,6 +43,14 @@ spec:
       # pull lease -> NodeDiskFull. Keep it on the x86 nodes (50 GB+ disks).
       nodeSelector:
         kubernetes.io/arch: amd64
+      # 2026-12-23: home site first (users and the LLM backends on minisforum-c are at home — remote meant two VPN hops per token stream)
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - { key: topology.kubernetes.io/zone, operator: In, values: [home] }
       securityContext:
         seccompProfile:
           type: RuntimeDefault
@@ -58,7 +66,7 @@ spec:
       # Accepts 1 × KSV-0014 finding on open-webui.
       containers:
         - name: open-webui
-          image: ghcr.io/open-webui/open-webui:v0.14.0
+          image: ghcr.io/open-webui/open-webui:v0.14.3
           ports:
             - containerPort: 8080
           # Without probes the rollout reported "done" before uvicorn served
@@ -84,6 +92,15 @@ spec:
             # Offload embedding to Ollama to save RAM on cluster nodes
             - name: RAG_EMBEDDING_ENGINE
               value: "ollama"
+            # Seeds a fresh DB only (live value: rag.embedding_model). An Ollama model name —
+            # the image default (sentence-transformers/...) 404s on Ollama (2026-12-21).
+            - name: RAG_EMBEDDING_MODEL
+              value: "nomic-embed-text:v1.5"
+            # nomic-embed-text is trained with these task prefixes (plain env, read at start)
+            - name: RAG_EMBEDDING_QUERY_PREFIX
+              value: "search_query: "
+            - name: RAG_EMBEDDING_CONTENT_PREFIX
+              value: "search_document: "
             - name: AUDIO_STT_ENGINE
               value: "openai"
             # Default chat model = Ollama preset with 32k ctx baked in (ollama role,
@@ -100,6 +117,10 @@ spec:
             # llama.cpp router on the GPU box (roles/llamacpp, Service llamacpp-external).
             # PersistentConfig like DEFAULT_MODELS: seeds a fresh DB only; the live
             # connection was added 2026-12-08 via POST /openai/config/update.
+            # 2026-12-20: second live connection (Admin → Connections, NOT seeded here — it needs
+            # a key): odin gateway http://odin-llm-external.default.svc.cluster.local:4000/v1,
+            # prefix "odin" (odin.default / .fast / .fast-uncensored / .heavy), key = vault
+            # odin_gateway_key_openwebui (Caddy client key). Fresh DB → re-add by hand.
             - name: ENABLE_OPENAI_API
               value: "true"
             - name: OPENAI_API_BASE_URLS

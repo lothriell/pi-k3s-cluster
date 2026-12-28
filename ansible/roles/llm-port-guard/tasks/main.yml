@@ -1,0 +1,45 @@
+---
+- name: Require an explicit allowlist
+  ansible.builtin.assert:
+    that:
+      - llm_port_guard_allowed_cidrs | length > 0
+    fail_msg: "Set llm_api_allowed_cidrs in group_vars/all/main.yml (see main.yml.example)"
+
+- name: Install the guard script
+  become: true
+  ansible.builtin.template:
+    src: llm-port-guard.sh.j2
+    dest: /usr/local/sbin/llm-port-guard.sh
+    mode: "0755"
+  register: llm_port_guard_script
+
+# Re-applied after every Docker start: iptables is empty at boot, and Docker creates
+# DOCKER-USER but never fills it. PartOf = re-run when docker.service restarts.
+- name: Install the guard unit
+  become: true
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/llm-port-guard.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Allowlist sources for the unauthenticated LLM API ports (Ollama, llama.cpp)
+      After=docker.service
+      Requires=docker.service
+      PartOf=docker.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/llm-port-guard.sh
+
+      [Install]
+      WantedBy=docker.service
+  register: llm_port_guard_unit
+
+- name: Enable and (re)apply the guard
+  become: true
+  ansible.builtin.systemd:
+    name: llm-port-guard.service
+    enabled: true
+    state: "{{ 'restarted' if (llm_port_guard_script.changed or llm_port_guard_unit.changed) else 'started' }}"
+    daemon_reload: "{{ llm_port_guard_unit.changed }}"

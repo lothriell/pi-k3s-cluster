@@ -5,7 +5,7 @@
 #   1. Every Helm release's chart version vs its chart repo (generic)
 #   2. Forgejo's OCI chart (special-case)
 #   3. Raw-manifest images (cloudflared, open-webui, kube-vip,
-#      alertmanager-ntfy) vs GitHub latest release
+#      alertmanager-ntfy) + chart images we pin ourselves (loki) vs GitHub latest release
 #   4. K3s node version vs the k3s stable channel
 # Publishes ONE digest message to the k8s-alerts ntfy topic when anything is
 # behind (silent when fully current), twice daily. Live-state comparison deliberately —
@@ -99,6 +99,7 @@ data:
     open-webui deployment mcp-grafana mcp-grafana grafana/mcp-grafana
     kube-system daemonset kube-vip-ds kube-vip kube-vip/kube-vip
     monitoring deployment alertmanager-ntfy alertmanager-ntfy alexbakker/alertmanager-ntfy
+    monitoring statefulset loki loki grafana/loki
     monitoring daemonset smartctl-exporter-prometheus-smartctl-exporter-0 main prometheus-community/smartctl_exporter
   watch.sh: |
     #!/bin/sh
@@ -210,6 +211,31 @@ data:
       note "⬆ llama.cpp (minisforum-c): $lc_pin → $lc_latest (llamacpp_version in roles/llamacpp/defaults, playbook 09 --tags llamacpp)"
     fi
 
+    # --- 4e. odin LLM stack: Hermes, Lima, oMLX, Caddy, agent's Claude Code ---
+    # Running versions come from odin's hermes.prom (hermes_version_info) via Prometheus, so
+    # no pin is copied here; pins live in the odin repo. Each entry: component|source|how to bump.
+    # source gh:<owner/repo> = latest GitHub release, npm:<pkg> = npm "latest" (2026-12-23:
+    # oMLX + the agent's Claude Code were 2 releases behind with nothing reporting it).
+    while IFS='|' read -r comp src hint; do
+      [ -z "$comp" ] && continue
+      run=$(curl -sf --max-time 20 "http://prometheus-server.monitoring.svc/api/v1/query" \
+        --data-urlencode "query=hermes_version_info{component=\"$comp\"}" | jq -r '.data.result[0].metric.version // empty')
+      case "$src" in
+        gh:*)  lat=$(curl -sf --max-time 20 "https://api.github.com/repos/${src#gh:}/releases/latest" | jq -r '.tag_name // empty' | sed 's/^v//') ;;
+        npm:*) lat=$(curl -sf --max-time 20 "https://registry.npmjs.org/${src#npm:}/latest" | jq -r '.version // empty') ;;
+      esac
+      [ -z "$run" ] && { note "?? $comp (odin): no hermes_version_info in Prometheus"; continue; }
+      if [ -n "$lat" ] && [ "$run" != "$lat" ]; then
+        note "⬆ $comp (odin): $run → $lat ($hint)"
+      fi
+    done <<'ODIN'
+    hermes|gh:NousResearch/hermes-agent|odin repo ansible/phase4-hermes.yml; release notes first
+    lima|gh:lima-vm/lima|odin: brew unpin + upgrade lima, phase4-hermes.yml --tags lima
+    omlx|gh:jundot/omlx|odin: brew unpin omlx, upgrade --with-custom-kernel, phase1-serve.yml --tags omlx, then eval smoke run
+    caddy|gh:caddyserver/caddy|odin: brew upgrade caddy (fleet run), then restart via phase1-serve.yml
+    claude-agent|npm:@anthropic-ai/claude-code|odin: claude install <v> as the personal user, bump claude_version in phase3-agent.yml --tags claude
+    ODIN
+
     # --- send digest ---------------------------------------------------------
     if [ -s $REPORT ]; then
       count=$(wc -l < $REPORT)
@@ -258,7 +284,7 @@ spec:
                   mountPath: /config
               resources:
                 requests: { cpu: 50m, memory: 128Mi }
-                limits: { memory: 512Mi }
+                limits: { memory: 768Mi }   # 2026-12-18: 512Mi → 768Mi (one OOMKill at 07:00 on 12-18; 14-day peaks otherwise ≤ 290 MiB)
           volumes:
             - name: script
               configMap:

@@ -1,0 +1,8 @@
+---
+# node-power: root timer that samples power sensors into node_exporter's textfile collector.
+# Cluster nodes (DaemonSet node-exporter, hostPath) use /var/lib/node_exporter/textfile;
+# standalone Debian hosts (apt prometheus-node-exporter) use the package default below.
+node_power_textfile_dir: >-
+  {{ '/var/lib/node_exporter/textfile' if inventory_hostname in groups['k3s_cluster']
+     else '/var/lib/prometheus/node-exporter' }}
+node_power_interval: 30s

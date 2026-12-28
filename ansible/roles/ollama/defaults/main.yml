@@ -4,7 +4,7 @@ ollama_image: "ollama/ollama"
 # Pinned (2026-12-03). "latest" never moved: docker_image source=pull skips the pull when the
 # tag already exists locally, so the box sat on 0.20.0 (April) while upstream reached 0.40.x.
 # Bump deliberately; models pulled for newer families may need a newer Ollama.
-ollama_image_tag: "0.40.22"   # 2026-12-12: 0.40.21 → 0.40.22; 2026-12-06: 0.40.19 → 0.40.21 (model support + llama.cpp bump)
+ollama_image_tag: "0.40.26"   # 2026-12-27: 0.40.25 → 0.40.26; 2026-12-20: 0.40.23 → 0.40.25; 2026-12-17: 0.40.22 → 0.40.23 (new decision models only); 2026-12-12: 0.40.21 → 0.40.22; 2026-12-06: 0.40.19 → 0.40.21 (model support + llama.cpp bump)
 ollama_container_name: "ollama"
 ollama_port: 11434
 ollama_data_volume: "ollama_data"
@@ -39,6 +39,9 @@ ollama_models_extra:
   # Gemma 4 31B "heretic" (llmfan46 abliteration, imatrix Q4_K_M by mradermacher; Apache 2.0;
   # 18.7 GB) — Jarvis uncensored-brain candidate, benchmarked 2026-12-12 (pipeline/todo.md).
   - "hf.co/mradermacher/gemma-4-31B-it-uncensored-heretic-i1-GGUF:i1-Q4_K_M"
+  # Embeddings for Open WebUI knowledge search (rag.embedding_model, 2026-12-21): 274 MB,
+  # 768-dim; needs the search_query:/search_document: prefixes set in the open-webui manifest.
+  - "nomic-embed-text:v1.5"
 
 # Presets = `ollama create` aliases with baked-in parameters; they share the base
 # model's blobs (no extra disk). Deployed with `--tags ollama-presets`.

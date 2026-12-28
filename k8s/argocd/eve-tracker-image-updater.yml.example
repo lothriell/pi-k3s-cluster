@@ -8,7 +8,7 @@
 #   # edit the imageName fields
 #   kubectl apply -f k8s/argocd/eve-tracker-image-updater.yml
 #
-# Image Updater will watch the Gitea registry for new digests on the
+# Image Updater will watch ghcr.io for new digests on the
 # `:latest` tag and patch the referenced ArgoCD Application(s) whose
 # name matches `namePattern`. The Application must have
 # `spec.source.kustomize: {}` set (see eve-tracker-app.yml) or Image

@@ -21,3 +21,9 @@
   ansible.builtin.systemd:
     name: "{{ 'k3s' if 'k3s_server' in group_names else 'k3s-agent' }}"
     state: restarted
+  # Fresh node (artemis 2026-12-23): registry config is written before K3s is installed;
+  # the install picks it up, so a missing unit is fine.
+  register: common_k3s_restart
+  failed_when:
+    - common_k3s_restart is failed
+    - "'Could not find the requested service' not in (common_k3s_restart.msg | default(''))"

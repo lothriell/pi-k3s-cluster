@@ -1,0 +1,16 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# Rebuild the LLM-PORT-GUARD chain and hook it into DOCKER-USER (idempotent).
+set -eu
+CH=LLM-PORT-GUARD
+iptables -N DOCKER-USER 2>/dev/null || true
+iptables -N "$CH" 2>/dev/null || iptables -F "$CH"
+{% for cidr in llm_port_guard_allowed_cidrs %}
+iptables -A "$CH" -s {{ cidr }} -j RETURN
+{% endfor %}
+iptables -A "$CH" -m limit --limit 6/min -j LOG --log-prefix "llm-port-guard drop: "
+iptables -A "$CH" -j DROP
+{% for port in llm_port_guard_ports %}
+rule="-p tcp -m conntrack --ctstate NEW --ctorigdstport {{ port }} -j $CH"
+iptables -C DOCKER-USER $rule 2>/dev/null || iptables -I DOCKER-USER 1 $rule
+{% endfor %}

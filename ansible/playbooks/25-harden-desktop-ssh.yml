@@ -13,10 +13,12 @@
 #        (or: make harden-desktop-ssh HOST=<host>)
 # Vars:  desktop_ssh_allowed_cidrs (group_vars/all/main.yml) — defaults to the
 #        tailnet ranges only. desktop_personal_pubkey_files — controller pubkeys
-#        installed for personal_user (default: ~/.ssh/id_ed25519.pub + id_rsa.pub).
+#        installed for personal_user (default: ~/.ssh/id_ed25519.pub; the old id_rsa
+#        key was retired fleet-wide 2026-12-20 — don't add it back).
 
 - name: Harden desktop sshd (key-only) + restrict ufw port 22
-  hosts: desktops
+  # K3s nodes (hel) are excluded: an enabled ufw drops Flannel VXLAN (common-arch disables it).
+  hosts: desktops:!k3s_cluster
   become: true
   gather_facts: true
   vars:
@@ -24,7 +26,7 @@
     # Controller's own pubkeys (whoever runs this: Air, macmini) → the personal
     # user. A Tailscale-SSH-only bootstrap leaves no authorized_keys, and the
     # key-only drop-in below would then lock OpenSSH out for that user.
-    personal_pubkey_files: "{{ desktop_personal_pubkey_files | default(['~/.ssh/id_ed25519.pub', '~/.ssh/id_rsa.pub']) }}"
+    personal_pubkey_files: "{{ desktop_personal_pubkey_files | default(['~/.ssh/id_ed25519.pub']) }}"
   tasks:
     - name: Install controller pubkeys for the personal user (before key-only sshd)
       ansible.posix.authorized_key:

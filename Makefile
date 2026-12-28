@@ -31,7 +31,7 @@ X86_2 := k3s-x86-2
 
 # Helm chart pins for charts installed straight from the Makefile (2026-11-29, DR-5 pre-drill:
 # unpinned = a rebuild silently takes whatever is newest). Bump deliberately after a render-diff.
-LONGHORN_CHART_VERSION := 1.13.0
+LONGHORN_CHART_VERSION := 1.13.1
 METALLB_CHART_VERSION := 0.16.2
 TRIVY_OPERATOR_CHART_VERSION := 0.39.0
 PI_USER := ansible
@@ -59,7 +59,7 @@ help: ## Show all available targets with descriptions
 	@echo ""
 
 .PHONY: all
-all: prepare k3s cert-manager post-install metallb tailscale longhorn backup restore-volumes monitoring gitea argocd cloudflare trivy-operator headlamp network-policies pihole-monitor backup-relabel ## Full cluster build (prepare -> ... -> pihole-monitor -> backup-relabel)
+all: prepare k3s cert-manager post-install metallb tailscale longhorn backup restore-volumes monitoring gitea forgejo argocd cloudflare trivy-operator headlamp network-policies pihole-monitor backup-relabel ## Full cluster build (prepare -> ... -> pihole-monitor -> backup-relabel)
 
 # =============================================================================
 # Provisioning Stages
@@ -84,7 +84,7 @@ bootstrap-manual-node: ## Create 'ansible' service account on a standalone Ubunt
 .PHONY: bootstrap-desktop
 bootstrap-desktop: ## Step 1 for a new Linux desktop: create 'ansible' account (asks your sudo password) — HOST=<name>
 	@test -n "$(HOST)" || { echo "usage: make bootstrap-desktop HOST=<name>"; exit 1; }
-	ANSIBLE_PRIVATE_KEY_FILE=$$HOME/.ssh/id_rsa $(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/00-bootstrap-user.yml -e target_hosts=desktops --limit $(HOST) --ask-become-pass -u $$USER
+	ANSIBLE_PRIVATE_KEY_FILE=$$HOME/.ssh/id_ed25519 $(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/00-bootstrap-user.yml -e target_hosts=desktops --limit $(HOST) --ask-become-pass -u $$USER
 
 .PHONY: desktop-onboard
 desktop-onboard: ## Step 2 for a new Linux desktop: shell, CA trust, Wazuh agent + os-release fix, sshd hardening — HOST=<name>
@@ -316,12 +316,16 @@ open-webui: ## Deploy Open WebUI (chat UI for Ollama) + SearXNG web search — p
 	@kubectl -n open-webui get secret searxng-secret >/dev/null 2>&1 && echo "secret searxng-secret exists — left as is" || kubectl -n open-webui create secret generic searxng-secret --from-literal=secret="$$(openssl rand -hex 32)"
 	kubectl apply -f k8s/open-webui/searxng.yml -f k8s/network-policies/open-webui.yml
 
+.PHONY: node-power
+node-power: ## Power sensors (RAPL, Pi PMIC) → node_exporter textfile on physical Linux hosts (playbook 45)
+	ansible-playbook ansible/playbooks/45-node-power.yml
+
 .PHONY: grafana-mcp
 grafana-mcp: ## Grafana MCP server for Open WebUI (read-only; needs vault grafana_mcp_token = Viewer service-account token)
 	ansible-playbook ansible/playbooks/41-deploy-grafana-mcp.yml
 
 .PHONY: services
-services: authentik forgejo vaultwarden netbox defectdojo backup-mirror open-webui grafana-mcp backup-relabel ## Post-`all` service tier (everything live that is NOT in the base chain), ends with backup-relabel so restored PVCs enrol
+services: authentik vaultwarden netbox defectdojo backup-mirror open-webui grafana-mcp backup-relabel ## Post-`all` service tier (everything live that is NOT in the base chain), ends with backup-relabel so restored PVCs enrol
 
 .PHONY: rebuild
 rebuild: all services ## Full DR rebuild = base chain (`all`) + service tier (`services`); the runbook's scenario-2 one-liner
@@ -457,6 +461,9 @@ status: ## Show cluster node and pod status (+ Longhorn disk-leak scan)
 	@$(MAKE) --no-print-directory alerts
 
 .PHONY: alerts
+hermes-brief-collector: ## Hermes brief collector LaunchDaemon on the macmini (08:30/20:30 → odin inbox → 09:00/21:00 Telegram brief; playbook 43)
+	ansible-playbook ansible/playbooks/43-hermes-brief-collector.yml
+
 alerts: ## Alerts digest: firing now + fired last 7d (RECURRING flagged) + Wazuh level>=10 (WINDOW=7d WAZUH_MIN_LEVEL=10)
 	@./scripts/alerts-digest.sh
 

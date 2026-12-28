@@ -11,9 +11,11 @@
 # writes even if a tool slipped through. Web search feeds untrusted text into the
 # same model — tools that can change things must never sit next to it.
 #
-# Caller auth: none (no --server-auth-token); the only path in is the NetworkPolicy
-# `mcp-grafana-from-open-webui` (open-webui pod -> :8000). The server logs one
-# "security error" line at start about the non-loopback bind — expected.
+# Caller auth (2026-12-21): bearer token MCP_GRAFANA_SERVER_TOKEN (Secret key
+# `server-token`, vault `grafana_mcp_server_token`); Open WebUI's `server:mcp:grafana`
+# connection sends it (auth_type bearer, set by playbook 41). Plus the NetworkPolicy
+# `mcp-grafana-from-open-webui` (open-webui pod -> :8000). Before this the server
+# logged a SECURITY line on every start; a future release refuses to start without it.
 #
 # Deploy: make grafana-mcp (playbook 41: Secret `grafana-mcp` from vault
 # `grafana_mcp_token`, then this file + netpols). Image bumps: release-watcher
@@ -36,6 +38,14 @@ spec:
       labels:
         app: mcp-grafana
     spec:
+      # 2026-12-23: home site first (next to open-webui, which calls it for every Grafana tool call)
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - { key: topology.kubernetes.io/zone, operator: In, values: [home] }
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -44,7 +54,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: mcp-grafana
-          image: docker.io/grafana/mcp-grafana:2.7.0
+          image: docker.io/grafana/mcp-grafana:2.10.0
           args:
             - --transport=streamable-http
             - --address=0.0.0.0:8000
@@ -67,6 +77,11 @@ spec:
               value: /secrets/token
             - name: GRAFANA_ORG_ID
               value: "1"
+            - name: MCP_GRAFANA_SERVER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-mcp
+                  key: server-token
             # anonymous usage stats are on by default — off, like Open WebUI telemetry
             - name: DO_NOT_TRACK
               value: "1"

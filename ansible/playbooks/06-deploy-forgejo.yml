@@ -1,6 +1,6 @@
 ---
 # Playbook 06: Deploy Forgejo self-hosted Git service
-# Deploys alongside Gitea as a personal git server for private repos.
+# Private repos + the eve-tracker deploy repo ArgoCD pulls from (runs before playbook 07).
 # Uses OCI Helm chart — no `helm repo add` needed.
 #
 # Usage: ansible-playbook playbooks/06-deploy-forgejo.yml
@@ -14,7 +14,7 @@
 
   vars:
     # Pinned 2026-11-29 (DR-5 pre-drill): was unpinned = whatever the repo had at rebuild time.
-    forgejo_chart_version: "17.3.4"  # app 15.0.13 (2026-12-12)
+    forgejo_chart_version: "17.3.5"  # app 15.0.14 (2026-12-20; was 17.3.4 / 15.0.13 2026-12-12)
     forgejo_values: "{{ playbook_dir }}/../../k8s/forgejo/values-forgejo.yml"
     forgejo_netpol: "{{ playbook_dir }}/../../k8s/network-policies/forgejo.yml"
 
@@ -51,6 +51,9 @@
         --version {{ forgejo_chart_version }}
         --namespace forgejo
         --values {{ forgejo_values }}
+        --set gitea.config.server.DOMAIN=forge.{{ local_domain }}
+        --set gitea.config.server.ROOT_URL=https://forge.{{ local_domain }}
+        --set gitea.config.server.SSH_DOMAIN=forge.{{ local_domain }}
         --wait
         --timeout 10m
       register: forgejo_deploy

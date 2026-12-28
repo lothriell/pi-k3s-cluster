@@ -2,7 +2,7 @@
 # Helm Values: grafana/loki
 # =============================================================================
 # Single-binary Loki for Pi-hole DNS log aggregation.
-# 14-day retention, filesystem storage on a 10Gi PVC.
+# 10-day retention, filesystem storage on a 20Gi PVC.
 #
 # Install with:
 #   helm install loki grafana/loki -n monitoring -f values-loki.yml
@@ -11,13 +11,21 @@
 deploymentMode: SingleBinary
 
 loki:
+  # Chart 7.7.0 ships appVersion 3.6.20 but hard-codes loki.image.tag 3.6.11 in its values, so the
+  # server sat 13 patches behind (CVE-2026-37236 grpc-gateway, TrivyCriticalVulnerabilityIncrease
+  # 2026-12-22) while the canary ran 3.6.20 and the chart-version watcher saw "current". Pinned
+  # here; release-watcher images.map now tracks grafana/loki for this StatefulSet.
+  # 2026-12-23: 3.6.24 → 3.7.11 (live config passes `-verify-config` on 3.7.11; 3.7.0's
+  # "remove final flush" breaking change only affects the Kafka ingest path, not SingleBinary).
+  image:
+    tag: 3.7.11
   auth_enabled: false
   commonConfig:
     replication_factor: 1
   storage:
     type: filesystem
   limits_config:
-    retention_period: 336h   # 14 days (was 2160h/90d — capped 2026-06-05 to limit Longhorn growth on x86-1)
+    retention_period: 240h   # 10 days (2026-12-23: was 336h/14d; before 2026-06-05 2160h/90d — Longhorn growth on x86-1)
     # Loki has TWO stream-count limits. max_streams_per_user defaults to
     # 10000 (per-tenant); max_global_streams_per_user defaults to 5000
     # (per user-id across all ingesters) and is the ACTIVE limiter for

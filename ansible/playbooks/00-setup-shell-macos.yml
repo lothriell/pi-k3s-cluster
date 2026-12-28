@@ -70,6 +70,15 @@
       when: brew_path == ""
       tags: [brew]
 
+    # The installer runs as the connecting account (ansible), which would own the
+    # prefix — the personal user then can't brew at all (odin, 2026-12-20). Hand it
+    # over, matching the other Macs (<personal_user>:admin).
+    - name: Hand a fresh Homebrew prefix to the personal user
+      ansible.builtin.command: chown -R {{ personal_user }}:admin /opt/homebrew
+      become: true
+      when: brew_path == "" and (brew_arm2.stat.exists | default(false))
+      tags: [brew]
+
     - name: Update brew_path after install
       ansible.builtin.set_fact:
         brew_path: "{{ '/opt/homebrew/bin/brew' if (brew_arm2.stat.exists | default(false)) else '/usr/local/bin/brew' }}"
@@ -80,6 +89,9 @@
 
     - name: Install eza + oh-my-posh via brew
       ansible.builtin.command: "{{ brew_path }} install {{ item }}"
+      become: true
+      become_user: "{{ personal_user }}"
+      become_flags: "-H"
       loop:
         - eza
         - jandedobbeleer/oh-my-posh/oh-my-posh
@@ -208,9 +220,14 @@
       loop: "{{ shell_users }}"
       tags: [ghostty]
 
+    # Optional per-host `ghostty_font_size` (inventory) overrides the dotfiles value (odin: 16).
     - name: Drop Ghostty config
       ansible.builtin.copy:
-        src: "{{ dotfiles_dir }}/ghostty/config"
+        content: >-
+          {{ lookup('file', dotfiles_dir + '/ghostty/config', rstrip=false)
+             | regex_replace('(?m)^font-size = .*$', 'font-size = "' ~ ghostty_font_size ~ '"')
+             if ghostty_font_size is defined
+             else lookup('file', dotfiles_dir + '/ghostty/config', rstrip=false) }}
         dest: "{{ user_homes[item] }}/.config/ghostty/config"
         mode: "0644"
       become: true

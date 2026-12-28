@@ -10,15 +10,15 @@
 # than plain Directory (otherwise it silently skips the app with
 # "not of supported source type").
 #
-# The `gitea-registry` image pull secret must exist in the target
+# The `ghcr-registry` image pull secret must exist in the target
 # namespace before ArgoCD syncs the workloads — create it with:
-#   kubectl create secret docker-registry gitea-registry \
-#     --docker-server=gitea.<local-domain> \
-#     --docker-username=<gitea-user> \
-#     --docker-password=<gitea-token-or-password> \
+#   kubectl create secret docker-registry ghcr-registry \
+#     --docker-server=ghcr.io \
+#     --docker-username=<github-user> \
+#     --docker-password=<ghcr-pat> \
 #     -n eve-tracker
 #
-# TODO CHANGEME: replace the Gitea repo owner (`CHANGEME`) with your
+# TODO CHANGEME: replace the Forgejo repo owner (`CHANGEME`) with your
 # actual username, or apply via a templated sidecar that substitutes it.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -28,7 +28,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: http://gitea-http.gitea.svc.cluster.local:3000/CHANGEME/eve-tracking-jobs-deploy.git
+    repoURL: http://forgejo-http.forgejo.svc.cluster.local:3000/CHANGEME/eve-tracking-jobs-deploy.git
     targetRevision: main
     path: overlays/prod
     # Presence of `kustomize` (even empty) tells Image Updater v1.1+ the
@@ -41,7 +41,7 @@ spec:
   # `eve-tracker-data` PVC is pre-created during R2 restore (see
   # ansible/playbooks/12-restore-volumes.yml) with `spec.volumeName`
   # pointing at the restored Longhorn volume. The Kustomize source in
-  # Gitea has no volumeName (correct — fresh installs don't need one),
+  # Forgejo has no volumeName (correct — fresh installs don't need one),
   # so ArgoCD would otherwise try to unset the live volumeName and hit
   # "PersistentVolumeClaim spec is immutable after creation". Ignore
   # that field + the restore label.

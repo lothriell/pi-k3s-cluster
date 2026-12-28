@@ -10,9 +10,15 @@
 # account + token and update the vault value. Without the var the play only
 # prints these instructions (so `make services` doesn't fail on a fresh vault).
 #
+# Also needs vault `grafana_mcp_server_token` (64 hex chars, `openssl rand -hex 32`):
+# mcp-grafana's caller-auth bearer token (2026-12-21).
+#
 # The Open WebUI side (Admin → Settings → External tools / tool server
 # http://mcp-grafana.open-webui.svc.cluster.local:8000/mcp, MCP streamable HTTP,
-# auth none, access restricted to the qwen4-35b-a3b model) lives in Open WebUI's DB.
+# access restricted to the qwen4-35b-a3b model) lives in Open WebUI's DB. This play
+# sets that connection's auth to bearer + the token (DB row `tool_server.connections`,
+# entry id `grafana`) and restarts Open WebUI when it changed — Open WebUI reads its
+# config from the DB only at start.
 - name: Deploy Grafana MCP server
   hosts: localhost
   connection: local
@@ -41,6 +47,15 @@
         quiet: true
       no_log: true
 
+    - name: Server token present and well-formed
+      ansible.builtin.assert:
+        that:
+          - grafana_mcp_server_token is defined
+          - grafana_mcp_server_token is match('^[0-9a-f]{64}$')
+        fail_msg: "vault grafana_mcp_server_token missing or not 64 hex chars (openssl rand -hex 32)"
+        quiet: true
+      no_log: true
+
     - name: Secret grafana-mcp
       kubernetes.core.k8s:
         state: present
@@ -53,7 +68,41 @@
           type: Opaque
           stringData:
             token: "{{ grafana_mcp_token }}"
+            server-token: "{{ grafana_mcp_server_token }}"
       no_log: true
+
+    # Before the server starts enforcing the token, so the tools never break: a bearer
+    # header the server doesn't check yet is ignored. Token goes in on stdin (not argv).
+    - name: Open WebUI tool server `grafana` → bearer auth with the server token
+      ansible.builtin.command:
+        cmd: kubectl -n open-webui exec -i deploy/open-webui -c open-webui -- python3 -c "{{ owui_set_bearer }}"
+        stdin: "{{ grafana_mcp_server_token }}"
+      vars:
+        owui_set_bearer: >-
+          import sqlite3,json,sys,time;
+          tok=sys.stdin.read().strip();
+          c=sqlite3.connect('/app/backend/data/webui.db',timeout=30);
+          v=json.loads(c.execute('select value from config where key=?',('tool_server.connections',)).fetchone()[0]);
+          hit=[t for t in v if (t.get('info') or {}).get('id')=='grafana'];
+          assert len(hit)==1,'grafana tool server not found';
+          t=hit[0];
+          ch=t.get('auth_type')!='bearer' or t.get('key')!=tok;
+          t.update(auth_type='bearer',key=tok);
+          ch and c.execute('update config set value=?,updated_at=? where key=?',(json.dumps(v),int(time.time()),'tool_server.connections'));
+          c.commit();
+          print('CHANGED' if ch else 'OK')
+      register: owui_bearer
+      changed_when: "'CHANGED' in owui_bearer.stdout"
+      no_log: true
+
+    - name: Restart Open WebUI to load the tool-server change
+      ansible.builtin.command: kubectl -n open-webui rollout restart deploy/open-webui
+      when: owui_bearer is changed
+
+    - name: Wait for Open WebUI
+      ansible.builtin.command: kubectl -n open-webui rollout status deploy/open-webui --timeout=600s
+      when: owui_bearer is changed
+      changed_when: false
 
     - name: NetworkPolicies (open-webui + monitoring)
       kubernetes.core.k8s:

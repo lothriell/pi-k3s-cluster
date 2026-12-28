@@ -1,0 +1,10 @@
+---
+# Power monitoring for the physical Linux machines (2026-12-23): RAPL (x86 CPU package/DRAM)
+# and the Pi 5/CM5 PMIC, sampled by a root timer into node_exporter's textfile collector.
+# VMs have no power sensors (pve-1's RAPL covers them). Dashboard: "Linux — power & machine".
+# make node-power
+- name: Power sensors → node_exporter textfile
+  hosts: power_monitoring
+  become: true
+  roles:
+    - ../roles/node-power

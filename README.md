@@ -38,8 +38,8 @@ A 7-node K3s cluster spanning Raspberry Pi CM5s, x86 Proxmox VMs, and a bare-met
 ### GitOps + supply chain
 | Layer | Tool | Notes |
 |-------|------|-------|
-| Self-hosted git | Gitea + Forgejo | Both run side-by-side; Forgejo for personal repos, Gitea for the container registry + DR mirror sources |
-| Container registry | Gitea registry + ghcr.io | Mixed (in-cluster + public) |
+| Self-hosted git | Forgejo | Personal repos + the deploy repo ArgoCD pulls from. Gitea still runs but is unused and being retired |
+| Container registry | ghcr.io | Outside the cluster, so images survive a rebuild |
 | GitOps controller | ArgoCD | CRD-based applications |
 | Image promotion | Argo CD Image Updater v1.1 | CRD-based, digest strategy, 2-min poll |
 | Version tracking | release-watcher CronJob | Twice-daily ntfy digest of LIVE state vs upstream: Helm charts, raw-manifest images (kube-vip, alertmanager-ntfy, …), K3s. Renovate retired 2026-11-29 |

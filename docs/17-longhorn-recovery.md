@@ -1,6 +1,6 @@
 # Longhorn recovery runbook
 
-Five PVCs hold state that must survive a cluster rebuild: Gitea (SQLite DB + repos + LFS), Grafana (dashboards + users + datasources), EVE tracker prod, EVE tracker dev, Open WebUI (chat history). Everything else (Prometheus TSDB, Loki, Alertmanager state, container images) regenerates from the GitOps sources.
+These PVCs hold state that must survive a cluster rebuild: Forgejo (SQLite DB + repos, incl. the ArgoCD deploy repo), Grafana (dashboards + users + datasources), EVE tracker prod, EVE tracker dev, Open WebUI (chat history). Everything else (Prometheus TSDB, Loki, Alertmanager state, container images) regenerates from the GitOps sources.
 
 Backups live in Cloudflare R2 bucket `k8sbkp/longhorn/` — `critical-backup` Longhorn RecurringJob runs daily at 03:00 CET, retains 30 snapshots. Target URL: `s3://k8sbkp@auto/longhorn/`, credential secret `longhorn-r2-credentials` in `longhorn-system`.
 
@@ -9,7 +9,7 @@ Backups live in Cloudflare R2 bucket `k8sbkp/longhorn/` — `critical-backup` Lo
 The `make all` chain is now:
 
 ```
-prepare → k3s → post-install → metallb → tailscale → longhorn → backup → restore-volumes → monitoring → gitea → argocd
+prepare → k3s → post-install → metallb → tailscale → longhorn → backup → restore-volumes → monitoring → gitea → forgejo → argocd
 ```
 
 `make restore-volumes` runs playbook `12-restore-volumes.yml` which:
@@ -30,7 +30,7 @@ Helm installs of Grafana and Gitea now use `--take-ownership` so that when the r
 
 ```yaml
 restore_targets:
-  - { namespace: gitea,           pvc: gitea-shared-storage, size: 10Gi, access_mode: ReadWriteOnce, storage_class: longhorn }
+  - { namespace: forgejo,         pvc: gitea-shared-storage, size: 10Gi, access_mode: ReadWriteOnce, storage_class: longhorn }
   - { namespace: monitoring,      pvc: grafana,              size: 5Gi,  access_mode: ReadWriteOnce, storage_class: longhorn }
   - { namespace: eve-tracker,     pvc: eve-tracker-data,     size: 1Gi,  access_mode: ReadWriteOnce, storage_class: longhorn }
   - { namespace: eve-tracker-dev, pvc: eve-tracker-data,     size: 1Gi,  access_mode: ReadWriteOnce, storage_class: longhorn }
@@ -103,7 +103,7 @@ After `make all` finishes:
 kubectl get pv -l longhorn-restore
 
 # Each target PVC is Bound to its restored PV (not a fresh one)
-for target in gitea/gitea-shared-storage monitoring/grafana \
+for target in forgejo/gitea-shared-storage monitoring/grafana \
               eve-tracker/eve-tracker-data eve-tracker-dev/eve-tracker-data \
               open-webui/open-webui-data; do
   kubectl get pvc -n ${target%/*} ${target#*/} \
@@ -116,7 +116,7 @@ kubectl -n longhorn-system get volumes.longhorn.io
 
 Sanity-check the apps:
 
-- **Gitea**: `make ssh-1`, `kubectl -n gitea exec -it deploy/gitea -- gitea admin user list` — users preserved? Web UI login with the admin account from `vault.yml` succeeds?
+- **Forgejo**: `kubectl -n forgejo exec -it deploy/forgejo -- forgejo admin user list` — users preserved? Web UI login with the admin account from `vault.yml` succeeds?
 - **Grafana**: Browse to `grafana.<local_domain>`, verify dashboards (the Trivy panel, the Longhorn panel) and starred items are back.
 - **EVE tracker**: Hit the production URL, check that existing character data loads (not just a fresh database).
 - **Open WebUI**: `chat.<local_domain>` — login should show prior conversations.

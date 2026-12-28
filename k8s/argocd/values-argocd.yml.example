@@ -2,7 +2,7 @@
 # Helm Values: argo/argo-cd
 # =============================================================================
 # ArgoCD is a GitOps continuous delivery tool for Kubernetes. It watches your
-# Git repositories (in this case, repos hosted on your local Gitea instance)
+# Git repositories (in this case, repos hosted on your local Forgejo instance)
 # and automatically deploys changes to your cluster whenever you push new
 # commits. Think of it as the bridge between "code in Git" and "running on
 # your cluster."
@@ -176,7 +176,7 @@ configs:
   # Required for OIDC redirect_uri construction. Must match the hostname the
   # Authentik Provider's redirect_uri is registered under.
   cm:
-    url: "http://argocd.<local-domain>"
+    url: "https://argocd.<local-domain>"
 
     # ---- Authentik OIDC (task #44 wave 1) ----------------------------------
     # Native admin (vault: argocd_admin_password) stays as break-glass per

@@ -8,11 +8,27 @@
 # Arch is rolling — `pacman -Sy` followed by `pacman -S <pkg>` triggers
 # partial-upgrade dependency conflicts (e.g. nettle/dnsmasq/wget). Always
 # combine cache refresh with full system upgrade before installing.
+# Omarchy (hel, 2026-12-23) refuses a direct `pacman -Syu` (omarchy-update-pacman-guard); its
+# updates go through `omarchy update` (playbook 80, tasks/arch-upgrade.yml). Here we only require
+# the system to be current, so the package installs below aren't a partial upgrade.
+- name: Omarchy host?
+  ansible.builtin.stat:
+    path: /usr/bin/omarchy-update
+  register: common_arch_omarchy
+
+- name: Omarchy — refuse to continue with pending updates (run omarchy update first)
+  ansible.builtin.shell: checkupdates 2>/dev/null | wc -l
+  register: omarchy_pending
+  changed_when: false
+  failed_when: omarchy_pending.stdout | int > 0
+  when: common_arch_omarchy.stat.exists
+
 - name: pacman -Syu (full system upgrade)
   community.general.pacman:
     update_cache: true
     upgrade: true
   register: pacman_upgrade
+  when: not common_arch_omarchy.stat.exists
   tags: [packages]
 
 # A kernel upgrade leaves the new modules dir on disk but the old one gets
@@ -26,6 +42,39 @@
     post_reboot_delay: 30
   when: pacman_upgrade is changed
   tags: [packages]
+
+# Some Dell desktops hang on the ACPI reset after a clean shutdown (hel 2026-12-20/23: blinking
+# amber LED until two power-button presses). Host var kernel_reboot_type: pci fixes it. Set via
+# tmpfiles, not the kernel cmdline: on Omarchy the cmdline is inside the UKI, and changing it
+# changes the TPM measurements the LUKS auto-unlock depends on.
+- name: Kernel reboot method (host var kernel_reboot_type)
+  ansible.builtin.copy:
+    dest: /etc/tmpfiles.d/reboot-type.conf
+    content: |
+      # Managed by Ansible (common-arch)
+      w /sys/kernel/reboot/type - - - - {{ kernel_reboot_type }}
+    owner: root
+    group: root
+    mode: "0644"
+  when: kernel_reboot_type is defined
+  register: reboot_type_conf
+  tags: [kernel]
+
+- name: Apply the reboot method now
+  ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/reboot-type.conf
+  when: reboot_type_conf is changed
+  tags: [kernel]
+
+# On a btrfs root (hel, Omarchy) Longhorn's data dir is its own subvolume with CoW off: no CoW
+# fragmentation of the replica files, and nested subvolumes stay out of snapper's root snapshots.
+# Must exist before Longhorn first writes there (chattr +C only affects new files).
+- name: Longhorn data dir as a nodatacow btrfs subvolume (btrfs root only)
+  ansible.builtin.shell: |
+    btrfs subvolume create /var/lib/longhorn && chattr +C /var/lib/longhorn
+  args:
+    creates: /var/lib/longhorn
+  when: (ansible_facts['mounts'] | selectattr('mount', 'equalto', '/') | map(attribute='fstype') | first | default('')) == 'btrfs'
+  tags: [storage]
 
 - name: Set system timezone
   ansible.builtin.timezone:
@@ -102,6 +151,13 @@
 # deliberately allowed — the hardware watchdog is the reset-of-last-resort
 # when a shutdown wedges in D-state (Longhorn IM vs CSI unmount hangs; see
 # feedback_minisforum_shutdown_hang / playbook 80 drain-before-reboot).
+# The sp5100_tco watchdog bits are for the AMD box (minisforum-c); on Intel (hel, 2026-12-23)
+# modprobe sp5100_tco fails with "No such device" and iTCO_wdt must not be blacklisted.
+- name: AMD CPU?
+  ansible.builtin.set_fact:
+    common_arch_amd: "{{ 'AMD' in (ansible_facts['processor'] | default([]) | join(' ')) }}"
+  tags: [kernel]
+
 - name: Shadow CachyOS module blacklist (allow sp5100_tco, keep iTCO_wdt)
   ansible.builtin.copy:
     dest: /etc/modprobe.d/blacklist.conf
@@ -115,18 +171,17 @@
     owner: root
     group: root
     mode: "0644"
+  when: common_arch_amd
   tags: [kernel]
 
-- name: Load sp5100_tco watchdog and dm_crypt now
+- name: Load sp5100_tco watchdog (AMD) and dm_crypt now
   ansible.builtin.modprobe:
     name: "{{ item }}"
     state: present
-  loop:
-    - sp5100_tco
-    - dm_crypt
+  loop: "{{ (['sp5100_tco'] if common_arch_amd else []) + ['dm_crypt'] }}"
   tags: [kernel]
 
-- name: Persist sp5100_tco and dm_crypt across reboots
+- name: Persist sp5100_tco (AMD) and dm_crypt across reboots
   ansible.builtin.copy:
     dest: "/etc/modules-load.d/{{ item }}.conf"
     content: |
@@ -134,9 +189,7 @@
     owner: root
     group: root
     mode: "0644"
-  loop:
-    - sp5100_tco
-    - dm_crypt
+  loop: "{{ (['sp5100_tco'] if common_arch_amd else []) + ['dm_crypt'] }}"
   tags: [kernel]
 
 - name: Reset iscsid failed state (in case of prior start-limit-hit)

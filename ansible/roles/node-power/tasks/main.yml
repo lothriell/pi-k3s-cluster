@@ -1,0 +1,55 @@
+---
+- name: Power textfile script
+  ansible.builtin.copy:
+    src: node-power-textfile.sh
+    dest: /usr/local/bin/node-power-textfile.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Textfile directory
+  ansible.builtin.file:
+    path: "{{ node_power_textfile_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: node-power service + timer
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    content: "{{ item.content }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - name: node-power.service
+      content: |
+        [Unit]
+        Description=Sample power sensors into node_exporter textfile (role node-power)
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/bin/node-power-textfile.sh {{ node_power_textfile_dir }}
+    - name: node-power.timer
+      content: |
+        [Unit]
+        Description=Sample power sensors every {{ node_power_interval }}
+        [Timer]
+        OnBootSec=30s
+        OnUnitActiveSec={{ node_power_interval }}
+        AccuracySec=1s
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Enable + start node-power.timer
+  ansible.builtin.systemd:
+    name: node-power.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: First sample now
+  ansible.builtin.systemd:
+    name: node-power.service
+    state: started
+  changed_when: false

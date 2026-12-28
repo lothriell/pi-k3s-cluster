@@ -8,7 +8,7 @@
 # Docker (official ggml-org CUDA image), pinned — CachyOS has no llama.cpp package and its
 # ollama-cuda lags upstream, so containers keep both engines independent of the distro.
 llamacpp_image: "ghcr.io/ggml-org/llama.cpp"
-llamacpp_version: "1.1.1"          # release-watcher compares this to ggml-org/llama.cpp releases
+llamacpp_version: "1.2.0"          # release-watcher compares this to ggml-org/llama.cpp releases
 llamacpp_image_tag: "server-cuda-v{{ llamacpp_version }}"
 llamacpp_container_name: "llama-cpp"
 llamacpp_port: 8090                # host port (container listens on 8080)

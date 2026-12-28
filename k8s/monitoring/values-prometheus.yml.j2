@@ -517,6 +517,27 @@ extraScrapeConfigs: |
         labels:
           instance: {{ host }}
 {% endfor %}
+  # Windows power (2026-12-23): OhmGraphite (LibreHardwareMonitorLib + PawnIO) as a Windows service,
+  # set up by scripts/windows/thor-power-setup.ps1. No down-alert (desktop); job filter keeps it so.
+  - job_name: windows-power
+    scrape_interval: 60s
+    static_configs:
+{% for host, ip in (windows_power_targets | default({})).items() %}
+      - targets: ['{{ ip }}:4445']
+        labels:
+          instance: {{ host }}
+{% endfor %}
+  # Desktops (2026-12-23, playbook 36 group desktop_monitoring): node-exporter over the tailnet.
+  # Own job so no down-alert applies (every Down/stale rule filters on a job); disk/memory rules
+  # without a job filter still do. Shown in the "Linux — power & machine" dashboard.
+  - job_name: desktop-node
+    scrape_interval: 60s
+    static_configs:
+{% for host, ip in (desktop_monitoring_targets | default({})).items() %}
+      - targets: ['{{ ip }}:9100']
+        labels:
+          instance: {{ host }}
+{% endfor %}
   # NVIDIA GPU exporter (task #87.1, `make gpu-exporter`): Docker container next to
   # Ollama on minisforum-c, host network :9835, NVML backend. Same LAN as the
   # Prometheus pod (home site), so the node IP — no tailnet hop. Alert group gpu.
@@ -526,6 +547,45 @@ extraScrapeConfigs: |
       - targets: ['{{ sff_minisforum_ip }}:9835']
         labels:
           instance: minisforum-c
+  # macmon on odin (Mac Studio, 2026-12-20, host-monitoring darwin.yml): Apple Silicon
+  # GPU/CPU temps, GPU memory, RAM/swap/pressure. Port 9091 (its default 9090 clashes).
+  # Tailnet IP like the other fleet-node hosts. Power readings are degraded on macOS 27.
+  - job_name: macmon
+    scrape_interval: 30s
+    static_configs:
+      - targets: ['{{ host_monitoring_targets.odin }}:9091']
+        labels:
+          instance: odin
+      - targets: ['{{ host_monitoring_targets.macmini }}:9091']
+        labels:
+          instance: macmini
+  # odin LLM key gateway (Caddy :4000 → oMLX, ~/claude/odin phase 2, 2026-12-20).
+  # Caddy metrics on :9180 (tailnet, like fleet-node); blackbox-odin probes the gateway
+  # keyless from the cluster over the LAN path Open WebUI uses (401 = up). Inference
+  # health comes from odin's own probe (llm_probe_* via job fleet-node). Alerts: odin-llm.
+  - job_name: llm-gateway
+    scrape_interval: 30s
+    static_configs:
+      - targets: ['{{ host_monitoring_targets.odin }}:9180']
+        labels:
+          instance: odin
+  - job_name: blackbox-odin
+    scrape_interval: 60s
+    scrape_timeout: 15s
+    metrics_path: /probe
+    params:
+      module: [http_401_plain]
+    static_configs:
+      - targets: ["http://{{ lan_odin }}:4000/v1/models"]
+        labels:
+          host: odin
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [host]
+        target_label: instance
+      - target_label: __address__
+        replacement: prometheus-blackbox-exporter.monitoring.svc.cluster.local:9115
   # prometheus-pve-exporter: per-guest + storage metrics from the PVE API.
   - job_name: pve
     scrape_interval: 60s
@@ -573,6 +633,51 @@ configmapReload:
 # Alertmanager routes all of these to the ntfy k8s-alerts topic.
 # ---------------------------------------------------------------------------
 serverFiles:
+  # Power + electricity cost (2026-12-23). Tariff from the inventory (electricity_*). PromQL time
+  # functions are UTC; Central Europe is UTC+1, UTC+2 from the last Sunday of March to the last Sunday
+  # of October (d - weekday = date of the latest Sunday; the switch hour itself is ignored).
+  recording_rules.yml:
+    groups:
+      - name: power-cost
+        interval: 1m
+        rules:
+          - record: homelab:power_watts
+            expr: >-
+              label_replace(label_replace(
+              sum by (instance) (rate(node_power_rapl_joules_total{zone=~"package-.*|dram"}[5m]))
+              or sum by (instance) (node_power_pmic_watts)
+              or sum by (instance) (macmon_sys_power_watts)
+              or sum by (instance) ({__name__="ohm_cpu_watts", sensor="Package"}
+                                    or {__name__=~"ohm_gpu(ati|nvidia|intel)_watts", sensor=~"GPU Package|GPU Power"})
+              or label_replace(sum(nvidia_smi_power_draw_watts), "instance", "minisforum-c GPU", "", ""),
+              "site", "home", "", ""),
+              "site", "off-site", "instance", "{{ power_offsite_hosts | join('|') }}")
+          - record: homelab:local_dst
+            expr: >-
+              clamp_max(
+                ((month() >= bool 4) * (month() <= bool 9))
+                + ((month() == bool 3) * ((day_of_month() - day_of_week()) >= bool 25))
+                + ((month() == bool 10) * ((day_of_month() - day_of_week()) < bool 25)),
+              1)
+          - record: homelab:local_minute_of_day
+            expr: (hour() * 60 + minute() + 60 * (1 + homelab:local_dst)) % 1440
+          - record: homelab:electricity_tariff_high
+            expr: >-
+              clamp_max(
+{% for w in electricity_vt_windows %}
+                (homelab:local_minute_of_day >= bool {{ w[0] }}) * (homelab:local_minute_of_day < bool {{ w[1] }}){{ ' +' if not loop.last else '' }}
+{% endfor %}
+              , 1)
+          - record: homelab:electricity_price_eur_per_kwh
+            expr: >-
+              {{ electricity_price_nt_eur_per_kwh + electricity_extra_eur_per_kwh }}
+              + homelab:electricity_tariff_high * {{ (electricity_price_vt_eur_per_kwh - electricity_price_nt_eur_per_kwh) | round(4) }}
+          - record: homelab:power_cost_eur_per_hour
+            expr: homelab:power_watts / 1000 * on() group_left() homelab:electricity_price_eur_per_kwh
+          - record: homelab:electricity_allin_eur_per_kwh
+            expr: vector({{ electricity_allin_eur_per_kwh | default(0) }})
+          - record: homelab:household_kwh_per_month
+            expr: vector({{ household_kwh_per_month | default(0) }})
   alerting_rules.yml:
     groups:
       - name: nodes
@@ -951,6 +1056,9 @@ serverFiles:
           # when replica replenishment rebuilt everything onto the x86 pair
           # and amplified the next day's host reboot to 11/13 volumes faulted.
           # Fires when a multi-replica volume has all replicas in ONE zone.
+          # Volumes in longhorn_home_pair_pvcs (inventory) are home-only on purpose and excluded
+          # below — matched via their PVC, since a restore renames the Longhorn volume. (No comments
+          # inside the folded expr: YAML folds them into one line and `#` eats the rest.)
           # 30m grace: legitimate transient during a node outage (rebuild
           # targets limited to surviving zone) — paging then is still correct,
           # just not instantly.
@@ -962,6 +1070,17 @@ serverFiles:
                  kube_node_labels{label_topology_kubernetes_io_zone!=""})) == 1)
               and on(volume)
               (count by (volume) (longhorn_replica_info{job="longhorn"}) > 1)
+{% if longhorn_home_pair_pvcs | default([]) %}
+              unless on(volume)
+              label_replace(
+                kube_persistentvolume_info{csi_driver="driver.longhorn.io"}
+                and on(persistentvolume) (
+{% for p in longhorn_home_pair_pvcs %}
+                  kube_persistentvolume_claim_ref{claim_namespace="{{ p.namespace }}",name="{{ p.name }}"}{{ ' or' if not loop.last else '' }}
+{% endfor %}
+                ),
+                "volume", "$1", "csi_volume_handle", "(.+)")
+{% endif %}
             for: 30m
             labels:
               severity: critical
@@ -1394,6 +1513,204 @@ serverFiles:
             annotations:
               summary: "smartctl-exporter down on {{ '{{' }} $labels.instance {{ '}}' }}"
               description: "Disk SMART metrics missing for 15 minutes — DiskSmartFailed/NvmeCriticalWarning/DiskWearHigh are blind for this node. `kubectl -n monitoring get pods -l app.kubernetes.io/name=prometheus-smartctl-exporter -o wide`."
+      - name: odin-llm
+        rules:
+          # odin's LLM stack (~/claude/odin): oMLX :8000 behind the Caddy key gateway :4000.
+          # llm_probe_* = 1-token completion through the gateway every 5 min, run ON odin.
+          - alert: OdinLLMInferenceDown
+            expr: max by (instance) (llm_probe_completion_up) == 0
+            for: 15m
+            labels:
+              severity: critical
+            annotations:
+              summary: "odin LLM inference failing ({{ '{{' }} $labels.model {{ '}}' }})"
+              description: "The 1-token completion through odin's gateway has failed for 15 minutes (3 probe runs). Open WebUI odin.* models are down. On odin: `sudo bash ~/claude/odin/llm/heavy-mode.sh status`, `sudo launchctl print system/homelab.omlx`, `tail /opt/llm/logs/server.log` (507 = memory guard, 401 = key mismatch after a key rotation → re-run phase1-serve.yml --tags gateway)."
+          - alert: OdinLLMProbeStale
+            expr: time() - max by (instance) (llm_probe_last_run_timestamp_seconds) > 1200
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "odin LLM probe has not run for 20+ minutes"
+              description: "llm-probe.sh (LaunchDaemon homelab.llm-probe, every 5 min) stopped writing its textfile — inference alerts are blind. `sudo launchctl print system/homelab.llm-probe`, /var/log/homelab.llm-probe.log on odin."
+          - alert: OdinLLMGatewayUnreachable
+            expr: probe_success{job="blackbox-odin"} == 0 or up{job="llm-gateway"} == 0
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "odin LLM gateway unreachable from the cluster"
+              description: "The keyless 401 probe of http://odin:4000 or the Caddy metrics scrape (:9180) has failed for 10 minutes. odin down (FileVault after a reboot? see ~/claude/odin/docs/runbook-reboot-unlock.md), pf anchor, or `homelab.llm-gateway` LaunchDaemon (/opt/llm/logs/gateway-launchd.log)."
+          - alert: OdinLLMSlowFirstToken
+            expr: max by (instance, model) (llm_probe_completion_seconds) > 30 and on(instance) max by (instance) (llm_probe_completion_up) == 1
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "odin 1-token completion takes {{ '{{' }} $value | printf \"%.0f\" {{ '}}' }} s"
+              description: "A tiny request through the gateway has needed > 30 s for 30 minutes — the model is busy with long jobs (4 concurrent slots), reloading, or memory is under pressure (see MacMemoryPressure* alerts)."
+          # Weekly eval gate (promptfoo smoke set, ~/claude/odin/llm/eval): LaunchDaemon
+          # homelab.odin-eval on the macmini, Sunday 05:30, PUTs job="odin_eval" to the
+          # Pushgateway. Pushed values never expire, so the result alert is a state alert
+          # and a separate staleness alert catches a job that stopped running.
+          # Warning only: a quality drop is something to look at, not a page.
+          - alert: OdinEvalRegression
+            expr: odin_eval_gate_ok{job="odin_eval"} == 0
+            labels:
+              severity: warning
+            annotations:
+              summary: "LLM eval regression: {{ '{{' }} $labels.provider {{ '}}' }} ({{ '{{' }} $labels.mode {{ '}}' }})"
+              description: "The weekly promptfoo {{ '{{' }} $labels.mode {{ '}}' }} run passed fewer tests than baseline − tolerance (or the suite size changed). Compare odin_eval_pass_tests with odin_eval_baseline_pass_tests; failed tests and answers: ~/logs/odin-eval.log and ~/.cache/odin-eval/runs/ on the macmini. Rerun once (`~/claude/odin/llm/eval/run.sh smoke`) before believing a one-test drop. Clears at the next passing run."
+          - alert: OdinEvalStale
+            expr: time() - max by (mode) (odin_eval_last_run_timestamp_seconds{job="odin_eval"}) > 8.5 * 86400
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "Weekly LLM eval has not reported for {{ '{{' }} $value | humanizeDuration {{ '}}' }}"
+              description: "homelab.odin-eval on the macmini (Sunday 05:30) has not pushed a result for over 8.5 days — the quality gate is blind. `sudo launchctl print system/homelab.odin-eval` (last exit code; 60 = TLS to the Pushgateway), ~/logs/odin-eval.log."
+          # The Pushgateway has no persistence: after a restart the series is simply gone and
+          # OdinEvalStale can't fire. The next Sunday push restores it well inside 8 days, so
+          # only a dead job (or one that never ran) holds absent() for the whole `for`.
+          - alert: OdinEvalMissing
+            expr: absent(odin_eval_last_run_timestamp_seconds{job="odin_eval"})
+            for: 8d
+            labels:
+              severity: warning
+            annotations:
+              summary: "Weekly LLM eval has reported nothing for 8 days"
+              description: "No odin_eval series in Prometheus for 8 days (Pushgateway restarted and no Sunday push since). Same checks as OdinEvalStale: `sudo launchctl print system/homelab.odin-eval` on the macmini, ~/logs/odin-eval.log."
+          # odin phase 3 (2026-12-21): `claude remote-control` as the sandboxed `agent` user
+          # (LaunchDaemon homelab.agent-rc). Hourly textfile agent_rc.prom (homelab.agent-rc-status).
+          - alert: OdinAgentRemoteControlDown
+            expr: agent_rc_up{instance="odin"} == 0
+            for: 2h
+            labels:
+              severity: warning
+            annotations:
+              summary: "odin-agent Remote Control is not running"
+              description: "No `claude remote-control` process as agent on odin for 2 hourly checks. Check `sudo launchctl print system/homelab.agent-rc` and /var/log/homelab.agent-rc.log on odin (settings file missing, keychain locked, or signed out)."
+          - alert: OdinAgentSigninExpiring
+            expr: agent_claude_signin_end_timestamp_seconds{instance="odin"} - time() < 7 * 86400
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "odin-agent's Claude sign-in ends within 7 days (or is gone)"
+              description: "Remote Control disconnects when it expires. On odin: `sudo -iu agent`, `claude auth login`, then `sudo launchctl kickstart -k system/homelab.agent-rc`. 0 = not logged in."
+          # odin phase 4 (2026-12-22): Hermes Agent as `hermes` (LaunchDaemon homelab.hermes,
+          # Telegram). Textfile hermes.prom every 5 min (homelab.hermes-status, odin repo
+          # ansible/files/hermes-status.sh).
+          - alert: OdinHermesDown
+            expr: hermes_gateway_up{instance="odin"} == 0
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Hermes gateway is not running on odin"
+              description: "No `hermes gateway run` as hermes. `sudo launchctl print system/homelab.hermes` and /var/log/homelab.hermes.log on odin; \"refusing to start\" there = the config guard found an unsafe setting (approvals, sandbox network, allowlist)."
+          - alert: OdinHermesBackendDown
+            expr: hermes_backend_up{instance="odin"} == 0
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Hermes sandbox VM (Lima/Docker) is down on odin"
+              description: "The hermes Lima VM's Docker engine doesn't answer, so Hermes can't run terminal/code tools. `sudo launchctl print system/homelab.hermes-lima`, /var/log/homelab.hermes-lima.log, ~hermes/.lima/docker/ha.stderr.log."
+          - alert: OdinHermesTelegramDisconnected
+            expr: hermes_telegram_connected{instance="odin"} == 0 and hermes_gateway_up{instance="odin"} == 1
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Hermes runs but Telegram is disconnected"
+              description: "Gateway up, Telegram not connected for 30 min. Check /var/log/homelab.hermes.log on odin; pf anchor com.apple/252.homelab.hermes-egress allows only Telegram's published ranges (re-run phase4-hermes.yml --tags egress if Telegram changed them)."
+          # Decision 2026-12-22: Hermes may schedule its own cron jobs (no approval gate exists
+          # for that), so every add/edit/remove pages — critical only because warnings don't
+          # reach the phone. Resolves by itself after 15 min.
+          - alert: OdinHermesCronChanged
+            expr: changes(hermes_cron_fingerprint{instance="odin"}[15m]) > 0
+            labels:
+              severity: critical
+            annotations:
+              summary: "Hermes cron jobs changed on odin ({{ '{{' }} $value {{ '}}' }} change(s))"
+              description: "A Hermes cron job was added, edited or removed (count: hermes_cron_jobs). If you didn't ask for it: `sudo -u hermes -H hermes cron list` on odin, then `hermes cron remove <id>`."
+          # 4g (2026-12-22): the webapp (Tailscale Serve, tailnet only) can edit config live, and the
+          # wrapper's guard only checks at start. Same checks every 5 min (odin
+          # /opt/hermes/check-config.sh): approvals manual, sandbox backend without network,
+          # strangers ignored, no allow-all, allowlist set, webapp on loopback.
+          - alert: OdinHermesConfigUnsafe
+            expr: hermes_config_safe{instance="odin"} == 0
+            for: 10m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Hermes safety settings changed on odin"
+              description: "check-config.sh reports an unsafe setting (was it changed in the webapp?). On odin: `sudo /opt/hermes/check-config.sh` names it; restore with `ansible-playbook ~/claude/odin/ansible/phase4-hermes.yml --tags hermes,service` (the gateway then refuses to start until it's fixed)."
+          # Phase 5 (2026-12-23): the 09:00/21:00 Telegram brief. Collector = macmini LaunchDaemon
+          # (playbook 43, 08:30/20:30) → odin inbox; Hermes cron homelab-brief turns it into the
+          # brief. 14 h = one missed run. Warnings only: a missing brief is noticed on the phone.
+          - alert: OdinHermesBriefCollectorStale
+            expr: time() - hermes_brief_inbox_newest_timestamp_seconds{instance="odin"} > 14 * 3600
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "No new Hermes brief data from the macmini collector for 14 h"
+              description: "macmini: ~/Library/Logs/homelab.hermes-brief-collect.log (a 'refusing to ship' line = secret-like text in the data). Rerun: sudo launchctl kickstart system/homelab.hermes-brief-collect on the macmini."
+          - alert: OdinHermesBriefNotDelivered
+            expr: time() - hermes_brief_last_delivered_timestamp_seconds{instance="odin"} > 14 * 3600
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The Hermes homelab brief has not been delivered for 14 h"
+              description: "On odin: sudo -u hermes -H hermes cron runs <id> (cd /Users/hermes first) and /var/log/homelab.hermes.log. A collector problem shows as OdinHermesBriefCollectorStale instead."
+          - alert: OdinHermesBackupStale
+            expr: time() - hermes_backup_last_success_timestamp_seconds{instance="odin"} > 2 * 86400
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "No Hermes backup on odin for 2 days"
+              description: "Nightly homelab.hermes-backup (03:40) wrote no /var/backups/hermes archive. /var/log/homelab.hermes-backup.log on odin."
+      - name: mac
+        rules:
+          # odin (Mac Studio, 2026-12-20): unified memory = GPU memory, so swap or the
+          # compressor working means a model + KV cache oversized the box — LLM latency
+          # collapses long before anything crashes. Textfile script mac-memory-textfile.sh.
+          - alert: MacMemoryPressureCritical
+            expr: mac_memory_pressure_level >= 4
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Memory pressure CRITICAL on {{ '{{' }} $labels.instance {{ '}}' }}"
+              description: "kern.memorystatus_vm_pressure_level = 4 for 2 minutes. A loaded model + KV cache no longer fits: unload the on-demand model (oMLX admin) or lower concurrency/context. Check `memory_pressure` and `sysctl vm.swapusage` on the host."
+          - alert: MacMemoryPressureWarning
+            expr: mac_memory_pressure_level >= 2
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Memory pressure elevated on {{ '{{' }} $labels.instance {{ '}}' }}"
+              description: "Pressure level ≥ 2 (warn) for 15 minutes — headroom under the wired limit is gone. Expect slow generations; check which models are resident."
+          - alert: MacSwapInUse
+            expr: mac_swap_used_bytes > 8 * 1024^3
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "{{ '{{' }} $labels.instance {{ '}}' }} swapping ({{ '{{' }} $value | humanize1024 {{ '}}' }}B)"
+              description: "More than 8 GiB of swap in use for 10 minutes. On an LLM box this means a model or KV cache is oversized — unload models or reduce context before latency degrades further."
+          - alert: MacmonDown
+            expr: up{job="macmon"} == 0
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "macmon unreachable on {{ '{{' }} $labels.instance {{ '}}' }}"
+              description: "GPU/temperature metrics missing for 10 minutes. `sudo launchctl print system/homelab.macmon` and /var/log/homelab.macmon.log on the host; redeploy with `make host-monitoring` (playbook 36 --limit <host>)."
       - name: gpu
         rules:
           # RTX 3090 on minisforum-c (job gpu, #87.1). Temperature thresholds come from the

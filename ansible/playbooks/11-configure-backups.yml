@@ -199,6 +199,14 @@
     single_replica_pvcs:
       - { namespace: monitoring, name: prometheus-server }
 
+    # Home-only pairs (2026-12-23): both replicas on the home-storage nodes (minisforum-c + hel),
+    # so a rebuild runs over the LAN (~50 MB/s) instead of Site Magic (~1 MB/s) and the pods
+    # (preferred affinity zone=home) read their data locally. Volume-level settings, re-applied
+    # every run — a restored volume comes back with the StorageClass defaults. Longhorn does not
+    # move existing replicas when the selector changes: after a restore, move them by hand
+    # (numberOfReplicas 2→3, wait healthy, back to 2, delete the off-home replica CR).
+    home_pair_pvcs: "{{ longhorn_home_pair_pvcs }}"   # list lives in the inventory (hosts.yml all.vars)
+
   tasks:
     - name: Create longhorn-system R2 credential secret
       ansible.builtin.shell: |
@@ -229,14 +237,22 @@
     # nodeSelector=storage to keep big volumes (Prometheus TSDB 20Gi,
     # Loki 10Gi) off the Pis where they'd never fit. See the
     # feedback_longhorn_storage memory.
-    - name: Tag x86 Longhorn nodes with 'storage' for big-volume replicas
+    # home-storage (2026-12-23): the two home-site disks that may hold BOTH copies of a volume
+    # (eve-tracker, via volume nodeSelector + soft zone anti-affinity), so a rebuild never
+    # crosses Site Magic. hel is a desktop: it gets home-storage only, never the big volumes.
+    - name: Tag Longhorn nodes (storage = big volumes, home-storage = home-only pairs)
       ansible.builtin.command: >
-        kubectl -n longhorn-system patch node.longhorn.io/{{ item }}
+        kubectl -n longhorn-system patch node.longhorn.io/{{ item.key }}
         --type=merge
-        -p {{ ({"spec": {"tags": ["storage"]}} | to_json) | quote }}
-      loop:
-        - k3s-x86-1
-        - k3s-x86-2
+        -p {{ ({"spec": {"tags": item.value}} | to_json) | quote }}
+      loop: "{{ longhorn_node_tags | dict2items }}"
+      vars:
+        longhorn_node_tags:
+          k3s-x86-1: [storage]
+          k3s-x86-2: [storage]
+          artemis: [storage]
+          minisforum-c: [storage, home-storage]
+          hel: [home-storage]
       changed_when: false
       tags: [backups, longhorn]
 
@@ -379,6 +395,45 @@
       ansible.builtin.debug:
         msg: "MISSING single-replica PVC: {{ item.item.namespace }}/{{ item.item.name }} — namespace or PVC does not exist yet, skipped"
       loop: "{{ single_replica_lookup.results }}"
+      when: item.stdout == "" or (item.rc | default(0)) != 0
+      loop_control:
+        label: "{{ item.item.namespace }}/{{ item.item.name }}"
+      tags: [backups, longhorn]
+
+    - name: Look up Longhorn volume names for home-pair PVCs
+      ansible.builtin.shell: |
+        set -e
+        pv=$(kubectl -n {{ item.namespace }} get pvc {{ item.name }} -o jsonpath='{.spec.volumeName}' 2>/dev/null || true)
+        if [ -z "$pv" ]; then exit 0; fi
+        kubectl get pv "$pv" -o jsonpath='{.spec.csi.volumeHandle}'
+      register: home_pair_lookup
+      loop: "{{ home_pair_pvcs }}"
+      changed_when: false
+      failed_when: false
+      tags: [backups, longhorn]
+
+    - name: Enforce home-storage selector + soft zone anti-affinity on home-pair volumes
+      ansible.builtin.shell: |
+        set -e
+        v={{ item.stdout }}
+        cur=$(kubectl -n longhorn-system get volumes.longhorn.io $v -o jsonpath='{.spec.nodeSelector}|{.spec.replicaZoneSoftAntiAffinity}')
+        if [ "$cur" != '["home-storage"]|enabled' ]; then
+          kubectl -n longhorn-system patch volumes.longhorn.io $v --type merge \
+            -p '{"spec":{"nodeSelector":["home-storage"],"replicaZoneSoftAntiAffinity":"enabled"}}'
+          echo CHANGED
+        fi
+      register: home_pair_patch
+      loop: "{{ home_pair_lookup.results }}"
+      when: item.rc == 0 and item.stdout != ""
+      loop_control:
+        label: "{{ item.item.namespace }}/{{ item.item.name }} -> {{ item.stdout }}"
+      changed_when: "'CHANGED' in home_pair_patch.stdout | default('')"
+      tags: [backups, longhorn]
+
+    - name: Surface home-pair PVCs that could not be patched (silent-skip detector)
+      ansible.builtin.debug:
+        msg: "MISSING home-pair PVC: {{ item.item.namespace }}/{{ item.item.name }} — namespace or PVC does not exist yet, skipped"
+      loop: "{{ home_pair_lookup.results }}"
       when: item.stdout == "" or (item.rc | default(0)) != 0
       loop_control:
         label: "{{ item.item.namespace }}/{{ item.item.name }}"

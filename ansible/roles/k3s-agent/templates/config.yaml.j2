@@ -19,3 +19,17 @@ token: "{{ k3s_join_token }}"
 kubelet-arg:
   - "image-gc-high-threshold=75"
   - "image-gc-low-threshold=60"
+{% if k3s_node_labels is defined %}
+
+# --- per-host labels/taints (host vars; applied when the node registers) ---
+node-label:
+{% for l in k3s_node_labels %}
+  - "{{ l }}"
+{% endfor %}
+{% endif %}
+{% if k3s_node_taints is defined %}
+node-taint:
+{% for t in k3s_node_taints %}
+  - "{{ t }}"
+{% endfor %}
+{% endif %}

@@ -45,7 +45,7 @@
     curl -sfL https://get.k3s.io | \
       INSTALL_K3S_VERSION="{{ k3s_version }}" \
       K3S_URL="{{ k3s_api_url }}" \
-      K3S_TOKEN="{{ hostvars[groups['k3s_server'][0]]['k3s_node_token'] }}" \
+      K3S_TOKEN="{{ k3s_join_token_slurp.content | b64decode | trim }}" \
       sh -s - agent
   args:
     creates: /usr/local/bin/k3s

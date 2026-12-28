@@ -3,12 +3,12 @@
 ## What you'll learn
 
 - What ArgoCD is and the GitOps concept it is built on
-- How ArgoCD and Gitea work together to automate deployments
+- How ArgoCD and Forgejo work together to automate deployments
 - How to deploy ArgoCD to your cluster with a single command
 - How to log in to the ArgoCD dashboard
-- How to connect ArgoCD to your local Gitea instance
+- How to connect ArgoCD to your local Forgejo instance
 - How to create your first ArgoCD-managed application
-- How to push code to Gitea and watch ArgoCD deploy it automatically
+- How to push code to Forgejo and watch ArgoCD deploy it automatically
 
 ---
 
@@ -19,7 +19,7 @@ ArgoCD is a **GitOps** tool for Kubernetes. The idea behind GitOps is simple:
 > **You push code to Git. ArgoCD automatically deploys it to your cluster.**
 
 That is the entire workflow. You never run `kubectl apply` manually again.
-Instead, you put your Kubernetes YAML files in a Git repository (on your Gitea
+Instead, you put your Kubernetes YAML files in a Git repository (on your Forgejo
 instance), and ArgoCD watches that repository. When it detects a new commit, it
 compares what is in Git with what is running on the cluster and automatically
 applies the difference.
@@ -52,15 +52,15 @@ This gives you:
 
 ---
 
-## How Gitea and ArgoCD work together
+## How Forgejo and ArgoCD work together
 
-You already have Gitea running on your cluster from the previous guide. Here is
+You already have Forgejo running on your cluster from the previous guide. Here is
 how the two services fit together:
 
 ```
 ┌─────────────┐         ┌──────────────┐         ┌──────────────┐
 │             │  push   │              │  watch   │              │
-│  You (Mac)  │────────►│    Gitea     │◄─────────│   ArgoCD     │
+│  You (Mac)  │────────►│   Forgejo    │◄─────────│   ArgoCD     │
 │             │         │  (Git repos) │         │  (deploys)   │
 └─────────────┘         └──────────────┘         └──────┬───────┘
                                                         │
@@ -72,7 +72,7 @@ how the two services fit together:
                                                  └──────────────┘
 ```
 
-1. **You** push Kubernetes manifests to a Gitea repository.
+1. **You** push Kubernetes manifests to a Forgejo repository.
 2. **ArgoCD** polls the repository (every 3 minutes by default) and detects the
    new commit.
 3. **ArgoCD** compares the manifests in Git with the live state on the cluster.
@@ -189,27 +189,27 @@ Right now it is empty because we have not connected any repositories yet.
 
 ---
 
-## Step 5 -- Connect ArgoCD to Gitea
+## Step 5 -- Connect ArgoCD to Forgejo
 
-ArgoCD needs to know about your Gitea instance so it can clone repositories.
+ArgoCD needs to know about your Forgejo instance so it can clone repositories.
 We do this by creating a Kubernetes Secret with the connection details.
 
 Edit the repo secret template:
 
 ```bash
-nano k8s/argocd/gitea-repo-secret.yml
+nano k8s/argocd/forgejo-repo-secret.yml
 ```
 
 Replace the `CHANGEME` values:
 
-- **username** -- your Gitea admin username
-- **password** -- your Gitea password (or better, create an access token in
-  Gitea under **Settings > Applications > Generate New Token**)
+- **username** -- your Forgejo admin username
+- **password** -- your Forgejo password (or better, create an access token in
+  Forgejo under **Settings > Applications > Generate New Token**)
 
 Then apply it:
 
 ```bash
-kubectl apply -f k8s/argocd/gitea-repo-secret.yml
+kubectl apply -f k8s/argocd/forgejo-repo-secret.yml
 ```
 
 ### How ArgoCD discovers repos
@@ -221,22 +221,22 @@ to configure anything in the ArgoCD UI -- just create the Secret and ArgoCD
 picks it up automatically.
 
 You can verify the connection in the ArgoCD UI under **Settings > Repositories**.
-Your Gitea URL should appear there with a green checkmark.
+Your Forgejo URL should appear there with a green checkmark.
 
 ---
 
-## Step 6 -- Create a test repo in Gitea
+## Step 6 -- Create a test repo in Forgejo
 
 Before we create an ArgoCD Application, we need something to deploy. Let's
-create a simple nginx deployment in a Gitea repo.
+create a simple nginx deployment in a Forgejo repo.
 
-First, make sure Gitea port-forward is running (in a separate terminal):
+First, make sure Forgejo port-forward is running (in a separate terminal):
 
 ```bash
-kubectl port-forward -n gitea svc/gitea-http 3030:3000
+kubectl port-forward -n forgejo svc/forgejo-http 3030:3000
 ```
 
-Create a new repository in Gitea called `nginx-demo` (via the web UI at
+Create a new repository in Forgejo called `nginx-demo` (via the web UI at
 `http://localhost:3030` or using the API).
 
 On your Mac, create the deployment manifests:
@@ -291,16 +291,16 @@ spec:
 EOF
 ```
 
-Push it to Gitea:
+Push it to Forgejo:
 
 ```bash
 git add .
 git commit -m "Initial nginx deployment"
-git remote add gitea http://localhost:3030/admin/nginx-demo.git
-git push -u gitea main
+git remote add forgejo http://localhost:3030/admin/nginx-demo.git
+git push -u forgejo main
 ```
 
-Replace `admin` with your Gitea username if it is different.
+Replace `admin` with your Forgejo username if it is different.
 
 ---
 
@@ -316,7 +316,7 @@ nano k8s/argocd/example-app.yml
 Update the `CHANGEME` values:
 
 - **repoURL** -- set to
-  `http://gitea-http.gitea.svc.cluster.local:3000/<your-username>/nginx-demo.git`
+  `http://forgejo-http.forgejo.svc.cluster.local:3000/<your-username>/nginx-demo.git`
 - **namespace** -- set to `nginx-demo`
 
 Apply it:
@@ -414,7 +414,7 @@ Here is a quick tour of the ArgoCD dashboard:
   exactly what changed (like `git diff` but for your cluster).
 - **History** -- see all past sync operations and which Git commits triggered
   them.
-- **Settings > Repositories** -- verify your Gitea connection.
+- **Settings > Repositories** -- verify your Forgejo connection.
 - **Settings > Clusters** -- see connected clusters (your local cluster
   appears as `in-cluster`).
 
@@ -440,8 +440,8 @@ Verify the repo secret is correct:
 kubectl get secrets -n argocd -l argocd.argoproj.io/secret-type=repository
 ```
 
-Make sure the Gitea URL uses the in-cluster service name
-(`gitea-http.gitea.svc.cluster.local`), not `localhost`.
+Make sure the Forgejo URL uses the in-cluster service name
+(`forgejo-http.forgejo.svc.cluster.local`), not `localhost`.
 
 **App stuck in "Unknown" or "OutOfSync":**
 
@@ -467,9 +467,9 @@ Before moving on, confirm:
 - [ ] `kubectl get pods -n argocd` shows all pods Running
 - [ ] You can reach ArgoCD at `http://localhost:8080` (with port-forward)
 - [ ] You logged in with the admin password
-- [ ] ArgoCD is connected to Gitea (visible under Settings > Repositories)
+- [ ] ArgoCD is connected to Forgejo (visible under Settings > Repositories)
 - [ ] You deployed the nginx-demo app via ArgoCD
-- [ ] You pushed a change to Gitea and ArgoCD deployed it automatically
+- [ ] You pushed a change to Forgejo and ArgoCD deployed it automatically
 
 ---
 

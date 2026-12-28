@@ -59,7 +59,7 @@ sff_minisforum_ip: 10.0.0.32
 # Wazuh manager IP
 wazuh_manager_ip: 10.0.0.50
 
-# Local domain (used for Gitea registry hostname, etc.)
+# Local domain (used for all internal service hostnames)
 local_domain: yourdomain.local
 
 # System timezone applied to all nodes by the common role. Default: UTC.
@@ -76,6 +76,8 @@ tailscale_hel: 100.x.x.x
 desktop_ssh_allowed_cidrs: ["192.168.0.0/16", "100.64.0.0/10", "fd7a:115c:a1e0::/48"]   # home LAN + tailnet (v4/v6)
 tailscale_macmini: 100.x.x.x
 tailscale_nemesis: 100.x.x.x   # MacBook Air (usually also the controller)
+tailscale_odin: 100.x.x.x
+lan_odin: 10.x.x.x       # odin (Mac Studio, home LAN)
 tailscale_wazuh_server: 100.x.x.x
 tailscale_thorwsl: 100.64.0.15
 # Fleet tailnet IPs for the distributed ssh aliases (00-setup-ssh-aliases.yml)
@@ -163,6 +165,11 @@ host_monitoring_targets:
   ubuntu-gm-01: 100.64.0.14
   ubuntu-g-01: 100.64.0.15
   ubuntu-g-02: 100.64.0.16
+  odin: 100.64.0.17      # Mac Studio: node_exporter :9100 + macmon :9091
+  macmini: 100.64.0.18   # Mac mini: node_exporter :9100 + macmon :9091
+# Desktops scraped by job desktop-node (no down-alert), playbook 36 group desktop_monitoring.
+desktop_monitoring_targets:
+  freyr: 100.64.0.20
 pve_host_ip: 100.64.0.99
 # MAC of the pve uplink NIC (vmbr0 bridge port) — used by bridge-selfheal
 pve_uplink_mac: "aa:bb:cc:dd:ee:ff"
@@ -175,7 +182,7 @@ pve_nic_pins:
 # NetBox Discovery eval (playbook 24) — custom image with diode plugin
 # (k8s/netbox/Dockerfile.diode); diode server = docker compose on the GPU node
 netbox_image_repository: "your-ghcr-namespace/netbox-diode"
-netbox_image_tag: "v4.7.6-plugin1.19.2"
+netbox_image_tag: "v4.7.8-plugin1.20.0"
 netbox_diode_target: "grpc://<gpu-node-ip>:8080/diode"
 
 # Diode + orb-agent (playbook 27 / roles/diode) — discovery scope
@@ -190,3 +197,14 @@ orb_snmp_policies:
 # Tailscale version the whole fleet was last brought to — release-watcher
 # (section 4b) flags a newer stable; audit with `make tailscale-versions`.
 tailscale_fleet_version: "1.106.4"
+# Sources allowed to the unauthenticated LLM APIs on the GPU box (:8090, :11434; playbook 09 llm-port-guard)
+llm_api_allowed_cidrs: ["10.42.0.0/16", "192.168.20.0/24", "192.168.30.0/24", "100.64.0.0/10"]   # pods, home + remote cluster subnets, tailnet
+
+# Power-cost dashboard: all-in €/kWh from your yearly bill (total € ÷ kWh) and the household's
+# average monthly consumption (for the "share of the home's use" tile).
+electricity_allin_eur_per_kwh: 0.20
+household_kwh_per_month: 300
+
+# Windows hosts with OhmGraphite on :4445 (scripts/windows/thor-power-setup.ps1)
+windows_power_targets:
+  thor: 100.64.0.30

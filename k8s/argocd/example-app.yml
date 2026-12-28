@@ -1,17 +1,17 @@
 # =============================================================================
-# Example ArgoCD Application -- deploy a workload from a Gitea repo
+# Example ArgoCD Application -- deploy a workload from a Forgejo repo
 # =============================================================================
 # An "Application" is ArgoCD's core concept. It defines:
 #   - WHERE to find the Kubernetes manifests (a Git repo + path)
 #   - WHERE to deploy them (which cluster + namespace)
 #   - HOW to keep them in sync (manual or automatic)
 #
-# This example watches a repo in your local Gitea and automatically deploys
+# This example watches a repo in your local Forgejo and automatically deploys
 # any Kubernetes manifests it finds there. When you push changes to the repo,
 # ArgoCD will detect them and apply the updated manifests to your cluster.
 #
 # How to use:
-#   1. Create a repo in Gitea (e.g., "my-app") with Kubernetes YAML files.
+#   1. Create a repo in Forgejo (e.g., "my-app") with Kubernetes YAML files.
 #   2. Update the placeholder values below (repo URL, path, namespace).
 #   3. Apply this manifest:
 #        kubectl apply -f example-app.yml
@@ -39,10 +39,10 @@ spec:
   # Source -- WHERE ArgoCD should look for Kubernetes manifests.
   # ---------------------------------------------------------------------------
   source:
-    # TODO CHANGEME -- the Git repo URL in your Gitea instance.
-    # Use the in-cluster URL so ArgoCD can reach Gitea directly.
+    # TODO CHANGEME -- the Git repo URL in your Forgejo instance.
+    # Use the in-cluster URL so ArgoCD can reach Forgejo directly.
     # Replace <your-username> and <your-repo> with real values.
-    repoURL: http://gitea-http.gitea.svc.cluster.local:3000/CHANGEME/CHANGEME.git
+    repoURL: http://forgejo-http.forgejo.svc.cluster.local:3000/CHANGEME/CHANGEME.git
 
     # The Git branch to watch. ArgoCD will deploy whatever is on this branch.
     targetRevision: main

@@ -362,6 +362,95 @@ spec:
       targetPort: 8090
 
 ---
+# odin (Mac Studio M5 Ultra, 2026-12-20) — Caddy key gateway :4000 in front of oMLX (loopback :8000).
+# Open WebUI's client key = vault odin_gateway_key_openwebui (oMLX master key odin_omlx_api_key
+# is never given to clients).
+# Aliases: default (Qwen3.8-Flash-Next, pinned), fast, fast-uncensored, heavy (GLM — only in heavy
+# mode, ~/claude/odin/llm/heavy-mode.sh). odin's pf admits :4000 only from the cluster subnets +
+# tailnet; pod egress is SNATed to the node IP. No Ingress (cluster-internal, like llamacpp).
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: odin-llm-external
+  namespace: default
+subsets:
+  - addresses:
+      - ip: {{ lan_odin }}
+    ports:
+      - name: gateway
+        port: 4000
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: odin-llm-external
+  namespace: default
+spec:
+  ports:
+    # Caddy key gateway (per-client keys, /v1 only). oMLX itself (:8000) is loopback-only.
+    - name: gateway
+      port: 4000
+      targetPort: 4000
+
+---
+# odin Hermes Agent webapp (phase 4g, 2026-12-22) at https://odin.{{ local_domain }}/hermes/.
+# odin Caddy :9121 (pf: cluster subnets only) strips /hermes → Hermes on loopback :9120. Sign-in
+# is Hermes's own password gate (fails closed without one). The webapp is a full admin console
+# incl. a host shell as the hermes user; odin's OdinHermesConfigUnsafe pages on config drift.
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: odin-hermes-external
+  namespace: default
+subsets:
+  - addresses:
+      - ip: {{ lan_odin }}
+    ports:
+      - name: web
+        port: 9121
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: odin-hermes-external
+  namespace: default
+spec:
+  ports:
+    - name: web
+      port: 9121
+      targetPort: 9121
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: odin-hermes-local
+  namespace: default
+  annotations:
+    cert-manager.io/cluster-issuer: homielab-internal
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - odin.{{ local_domain }}
+      secretName: odin-local-tls
+  rules:
+    - host: odin.{{ local_domain }}
+      http:
+        paths:
+          - path: /hermes
+            pathType: Prefix
+            backend:
+              service:
+                name: odin-hermes-external
+                port:
+                  number: 9121
+
+---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

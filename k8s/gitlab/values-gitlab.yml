@@ -10,8 +10,8 @@
 #    - Needs fast storage (M.2 NVMe drives strongly recommended)
 #    - First boot can take 10-15 minutes on ARM64
 #
-#  RECOMMENDATION: Use Gitea instead (see ../gitea/values-gitea.yml).
-#  Gitea provides 90% of the features at 10% of the resource cost.
+#  RECOMMENDATION: Use Forgejo instead (see ../forgejo/values-forgejo.yml).
+#  Forgejo provides 90% of the features at 10% of the resource cost.
 #  Only use GitLab if you specifically need its CI/CD, container registry,
 #  or enterprise features.
 #

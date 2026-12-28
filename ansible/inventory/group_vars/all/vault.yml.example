@@ -43,6 +43,9 @@ gitea_admin_email: "admin@example.com"
 forgejo_admin_user: "forgejo_admin"
 forgejo_admin_password: "changeme-use-a-real-password"
 forgejo_admin_email: "admin@example.com"
+# Restricted bot ArgoCD + Image Updater use on the deploy repo (playbook 07) — not the admin.
+forgejo_argocd_user: "argocd-bot"
+forgejo_argocd_token: "changeme-token-with-write-repository-scope"
 
 # ArgoCD admin password
 argocd_admin_password: "changeme-use-a-real-password"
@@ -118,3 +121,8 @@ orb_snmp_community: "changeme"
 # `Instances.*` (all instances, so new ones are auto-discovered) and must NOT grant Settings.*.
 amp_monitor_user: "monitoring"
 amp_monitor_password: "changeme-use-a-real-password"
+
+# odin oMLX API key (Open WebUI connection odin-llm-external)
+odin_omlx_api_key: "CHANGEME-64-hex"
+# odin key gateway client key for Open WebUI
+odin_gateway_key_openwebui: "CHANGEME-64-hex"

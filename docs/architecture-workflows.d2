@@ -48,10 +48,9 @@ deploy_flow: "1 · Deployment pipeline (GitOps + Image Updater)" {
     style.fill: "#BBDEFB"
   }
 
-  gitea_reg: Gitea OCI registry {
-    shape: image
-    icon: https://about.gitea.com/img/logo.svg
-    style.fill: "#609926"
+  ghcr: ghcr.io registry {
+    shape: cloud
+    style.fill: "#BBDEFB"
   }
 
   updater: Image Updater v1.1 {
@@ -61,9 +60,8 @@ deploy_flow: "1 · Deployment pipeline (GitOps + Image Updater)" {
     tooltip: polls registry every 2 min, CRD-based
   }
 
-  gitea_git: Gitea Kustomize repo {
-    shape: image
-    icon: https://about.gitea.com/img/logo.svg
+  forgejo_git: Forgejo Kustomize repo {
+    shape: package
     style.fill: "#609926"
   }
 
@@ -90,10 +88,10 @@ deploy_flow: "1 · Deployment pipeline (GitOps + Image Updater)" {
 
   dev -> build
   build -> push
-  push -> gitea_reg: :latest or :dev {style.bold: true}
-  gitea_reg -> updater: new digest detected
-  updater -> gitea_git: writeBackMethod=git\ncommits kustomization patch {style.stroke: "#4CAF50"}
-  gitea_git -> argocd: webhook / polling
+  push -> ghcr: :latest or :test {style.bold: true}
+  ghcr -> updater: new digest detected
+  updater -> forgejo_git: writeBackMethod=git\ncommits kustomization patch {style.stroke: "#4CAF50"}
+  forgejo_git -> argocd: webhook / polling
   argocd -> pods: sync (Kustomize + digest override) {style.bold: true}
   pods -> tunnel: egress via cloudflared DaemonSet
   tunnel -> users: HTTPS eve.example.com
@@ -302,7 +300,7 @@ backup_flow: "4 · Backup pipeline (PVC data + etcd state → R2)" {
   critical_pvcs: 5 critical PVCs {
     shape: class
     label: |md
-      gitea-shared-storage 10Gi
+      forgejo (gitea-shared-storage) 10Gi
       monitoring/grafana 5Gi
       eve-tracker-data × 2
       open-webui-data 2Gi
@@ -526,12 +524,13 @@ rebuild_flow: "6 · Full rebuild workflow (make nuke && make all)" {
     |
   }
 
-  apps: make monitoring + gitea + argocd {
+  apps: make monitoring + gitea + forgejo + argocd {
     shape: step
     style.fill: "#90CAF9"
     label: |md
       04-deploy-monitoring.yml
       05-deploy-gitea.yml
+      06-deploy-forgejo.yml
       07-deploy-argocd.yml
       + Image Updater + eve-tracker apps
       Take-ownership of restored PVCs
@@ -556,7 +555,7 @@ rebuild_flow: "6 · Full rebuild workflow (make nuke && make all)" {
     label: |md
       kubectl get nodes (6)
       kubectl get pvc -A (7 bound)
-      Smoke: gitea, grafana, argocd
+      Smoke: forgejo, grafana, argocd
       Test: k3s etcd-snapshot ls
       Kill test: stop 1 server
     |

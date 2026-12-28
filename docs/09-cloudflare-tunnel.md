@@ -6,13 +6,13 @@
 - How Cloudflare Tunnel solves this without opening ports on your router
 - How to set up a Cloudflare account and add your domain
 - How to create a tunnel and deploy it in your cluster
-- How to access Grafana and Gitea at real domain names with HTTPS
+- How to access Grafana and Forgejo at real domain names with HTTPS
 
 ---
 
 ## The problem
 
-Right now your Grafana and Gitea are only accessible from your home network
+Right now your Grafana and Forgejo are only accessible from your home network
 using `kubectl port-forward`. That is not ideal for several reasons:
 
 - You cannot access your services from your phone, from work, or from anywhere
@@ -22,7 +22,7 @@ using `kubectl port-forward`. That is not ideal for several reasons:
   give you a static public IP, so the address would change.
 
 You need a way to give your services stable, public URLs like
-`grafana.yourdomain.com` and `gitea.yourdomain.com`.
+`grafana.yourdomain.com` and `forge.yourdomain.com`.
 
 ---
 
@@ -188,7 +188,7 @@ Create CNAME records that point your subdomains to the tunnel. Replace
 
 ```bash
 cloudflared tunnel route dns pi-k3s grafana.yourdomain.com
-cloudflared tunnel route dns pi-k3s gitea.yourdomain.com
+cloudflared tunnel route dns pi-k3s forge.yourdomain.com
 ```
 
 ### What just happened?
@@ -196,7 +196,7 @@ cloudflared tunnel route dns pi-k3s gitea.yourdomain.com
 Each command created a CNAME record in Cloudflare's DNS:
 
 - `grafana.yourdomain.com` -> `<TUNNEL-ID>.cfargotunnel.com`
-- `gitea.yourdomain.com` -> `<TUNNEL-ID>.cfargotunnel.com`
+- `forge.yourdomain.com` -> `<TUNNEL-ID>.cfargotunnel.com`
 
 When someone visits `grafana.yourdomain.com`, DNS resolves to Cloudflare's
 network, which knows to route the traffic through your tunnel.
@@ -216,7 +216,7 @@ This playbook deploys:
 1. A **ConfigMap** with the `cloudflared` configuration -- this tells
    `cloudflared` which hostnames map to which internal services:
    - `grafana.yourdomain.com` -> `http://grafana.monitoring.svc.cluster.local:80`
-   - `gitea.yourdomain.com` -> `http://gitea-http.gitea.svc.cluster.local:3000`
+   - `forge.yourdomain.com` -> `http://forgejo-http.forgejo.svc.cluster.local:3000`
 
 2. A **Deployment** running the `cloudflared` container -- it connects outbound
    to Cloudflare using the tunnel credentials and waits for traffic.
@@ -254,10 +254,10 @@ https://grafana.yourdomain.com
 You should see the Grafana login page, served over HTTPS with a valid
 certificate, accessible from anywhere in the world.
 
-Try Gitea too:
+Try Forgejo too:
 
 ```
-https://gitea.yourdomain.com
+https://forge.yourdomain.com
 ```
 
 ### What just happened?
@@ -278,8 +278,8 @@ All of this happens in milliseconds, and your home IP address is never exposed.
 
 ## Security: Adding authentication with Cloudflare Access
 
-Right now, anyone who knows the URL can reach your Grafana and Gitea. Grafana
-and Gitea have their own login pages, but you can add an extra layer of
+Right now, anyone who knows the URL can reach your Grafana and Forgejo. Grafana
+and Forgejo have their own login pages, but you can add an extra layer of
 protection using **Cloudflare Access** (also free).
 
 Cloudflare Access puts an authentication page in front of your services. You
@@ -335,7 +335,7 @@ that the service names in the ConfigMap match what is actually running:
 
 ```bash
 kubectl get svc -n monitoring
-kubectl get svc -n gitea
+kubectl get svc -n forgejo
 ```
 
 ---
@@ -348,7 +348,7 @@ Before moving on, confirm:
 - [ ] `cloudflared tunnel list` shows your `pi-k3s` tunnel
 - [ ] `kubectl get pods -n cloudflare` shows cloudflared Running
 - [ ] You can reach `https://grafana.yourdomain.com` from your browser
-- [ ] You can reach `https://gitea.yourdomain.com` from your browser
+- [ ] You can reach `https://forge.yourdomain.com` from your browser
 - [ ] Both sites load over HTTPS with a valid certificate
 
 ---

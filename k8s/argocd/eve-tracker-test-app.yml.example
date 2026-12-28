@@ -10,7 +10,7 @@
 #   prod  = K8s eve-tracker            at https://eve.<public-domain>
 #
 # See eve-tracker-app.yml header for the CRD-based Image Updater pattern,
-# `gitea-registry` pull-secret prerequisite, and `kustomize: {}` source-type
+# `ghcr-registry` pull-secret prerequisite, and `kustomize: {}` source-type
 # detection requirement — all identical to prod.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -20,7 +20,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: http://gitea-http.gitea.svc.cluster.local:3000/CHANGEME/eve-tracking-jobs-deploy.git
+    repoURL: http://forgejo-http.forgejo.svc.cluster.local:3000/CHANGEME/eve-tracking-jobs-deploy.git
     targetRevision: main
     path: overlays/test
     kustomize: {}

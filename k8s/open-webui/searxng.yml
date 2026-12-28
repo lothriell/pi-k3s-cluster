@@ -68,6 +68,14 @@ spec:
       # same reason as open-webui: keep pulls off the Pi eMMC
       nodeSelector:
         kubernetes.io/arch: amd64
+      # 2026-12-23: home site first (next to open-webui, which calls it on every web search)
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - { key: topology.kubernetes.io/zone, operator: In, values: [home] }
       securityContext:
         runAsNonRoot: true
         runAsUser: 977

@@ -26,7 +26,7 @@
   become: false
 
   vars:
-    defectdojo_chart_version: "1.9.76"   # app 3.6.1 (2026-12-12: 1.9.75 → 1.9.76; 2026-12-10: removes Tool Configurations/API Scan Configurations — 0 in our DB; chart uwsgi default 1Gi, ours 2Gi; snapshot pre-dd-360). Before: app 3.5.400 (2026-12-01; was 1.9.73 / 3.5.300). API lists now 400 on unknown query params (DD_API_UNKNOWN_QUERY_PARAMS=warn to relax); our clients checked OK
+    defectdojo_chart_version: "1.9.79"   # app 3.6.201 (2026-12-27: 1.9.78 → 1.9.79; 2026-12-23: 1.9.77 → 1.9.78; 2026-12-17: 1.9.76 → 1.9.77; 2026-12-12: 1.9.75 → 1.9.76; 2026-12-10: removes Tool Configurations/API Scan Configurations — 0 in our DB; chart uwsgi default 1Gi, ours 2Gi; snapshot pre-dd-360). Before: app 3.5.400 (2026-12-01; was 1.9.73 / 3.5.300). API lists now 400 on unknown query params (DD_API_UNKNOWN_QUERY_PARAMS=warn to relax); our clients checked OK
     defectdojo_values: "{{ playbook_dir }}/../../k8s/defectdojo/values-defectdojo.yml"
     defectdojo_postgres_manifest: "{{ playbook_dir }}/../../k8s/defectdojo/postgres.yml"
     trivy_dojo_operator_chart_version: "0.11.1"

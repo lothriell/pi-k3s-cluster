@@ -268,7 +268,7 @@ cluster: K3s cluster v1.34.6 {
       border-radius: 12
     }
 
-    gitops: gitea + argocd + image-updater {
+    gitops: forgejo + argocd + image-updater {
       shape: image
       icon: https://argo-cd.readthedocs.io/en/stable/assets/logo.png
     }
@@ -351,7 +351,7 @@ cluster.platform.longhorn -> r2: Longhorn backups\ndaily 03:00 {style.stroke: "#
 cluster.workloads.evetracker -> tunnel: egress HTTP {style.stroke: "#F06292"}
 tunnel -> end_users: HTTPS eve.example.com {style.stroke: "#F06292"}
 
-developer -> cluster.workloads.gitops: podman push\nto Gitea registry {style.stroke: "#FB8C00"}
+developer -> cluster.workloads.gitops: git push\nto Forgejo {style.stroke: "#FB8C00"}
 
 cluster.platform.traefik -> cluster.workloads: routes Ingress traffic
 cluster.vip -> cluster.control_plane: kube-apiserver endpoint

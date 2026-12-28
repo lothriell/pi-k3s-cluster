@@ -11,7 +11,7 @@
 #      client cert — no password involved)
 #
 # Usage: scripts/alerts-digest.sh [--hook]     (--hook = prefix for the SessionStart banner)
-# Env:   WINDOW=7d  WAZUH_MIN_LEVEL=10  PROM_URL=https://prometheus.<local_domain>
+# Env:   WINDOW=7d  WAZUH_MIN_LEVEL=10  PROM_URL=https://prometheus.<local_domain>  WAZUH_SSH=wazuh
 #
 # Added 2026-09-10 after a recurring DefectDojo uwsgi OOM (Wazuh rule 5108, every
 # other day for two weeks, ContainerOOMKilled firing each time) went unnoticed
@@ -22,21 +22,32 @@ WINDOW="${WINDOW:-7d}"
 WAZUH_MIN_LEVEL="${WAZUH_MIN_LEVEL:-10}"
 LOCAL_DOMAIN="${LOCAL_DOMAIN:-$(grep -E '^local_domain:' "$(dirname "$0")/../ansible/inventory/group_vars/all/main.yml" 2>/dev/null | awk '{print $2}' | tr -d '"')}"
 PROM_URL="${PROM_URL:-https://prometheus.${LOCAL_DOMAIN:-example.local}}"
+WAZUH_SSH="${WAZUH_SSH:-wazuh}"   # ssh target for the Wazuh VM (hermes-brief-collect on the macmini uses ansible@<ip>)
 HOOK=""; [[ "${1:-}" == "--hook" ]] && HOOK=1
 WSEC=$(python3 -c "import re,sys; n,u=re.match(r'(\d+)([smhdw])','$WINDOW').groups(); print(int(n)*{'s':1,'m':60,'h':3600,'d':86400,'w':604800}[u])")
 
 [[ -n "$HOOK" ]] && echo "Alerts digest (last $WINDOW) — report anything non-empty to the user in the bootstrap summary:"
 
 # --- 1. firing now ------------------------------------------------------------
+# Rows covered by an ACTIVE Alertmanager silence are tagged "[silenced: <comment>]", not hidden.
 echo "== Firing now (Prometheus, Watchdog excluded) =="
+SIL_NOW=$(kubectl -n monitoring exec prometheus-alertmanager-0 -c alertmanager -- \
+      wget -qO- --timeout=10 http://localhost:9093/api/v2/silences 2>/dev/null || echo '[]')
 if OUT=$(curl -sk --max-time 20 "$PROM_URL/api/v1/alerts" 2>/dev/null) && [[ -n "$OUT" ]]; then
-  OUT="$OUT" python3 - <<'EOF'
-import os, json
+  OUT="$OUT" SIL_NOW="$SIL_NOW" python3 - <<'EOF'
+import os, json, re
 al = [a for a in json.loads(os.environ["OUT"])["data"]["alerts"] if a["state"] == "firing" and a["labels"]["alertname"] != "Watchdog"]
+try: sil = [s for s in json.loads(os.environ["SIL_NOW"]) if s.get("status", {}).get("state") == "active"]
+except ValueError: sil = []
+def hit(m, l):
+    v = l.get(m["name"], "")
+    ok = re.fullmatch(m["value"], v) is not None if m.get("isRegex") else v == m["value"]
+    return ok if m.get("isEqual", True) else not ok
 if not al: print("  none")
 for a in sorted(al, key=lambda a: a["labels"]["alertname"]):
     l = a["labels"]; where = l.get("namespace", "") + "/" + l.get("pod", l.get("instance", ""))
-    print(f"  {l.get('severity', '?'):8} {l['alertname']:36} {where:45} since {a['activeAt'][:16]}Z")
+    tag = next((f"  [silenced: {s.get('comment', 'silenced')}]" for s in sil if all(hit(m, l) for m in s["matchers"])), "")
+    print(f"  {l.get('severity', '?'):8} {l['alertname']:36} {where:45} since {a['activeAt'][:16]}Z{tag}")
 EOF
 else
   echo "  (Prometheus unreachable at $PROM_URL)"
@@ -92,7 +103,7 @@ fi
 # --- 3. Wazuh high-level alerts ----------------------------------------------
 echo "== Wazuh alerts level >= $WAZUH_MIN_LEVEL in the last $WINDOW (count · last seen · level · agent · rule) =="
 WQ='{"size":0,"query":{"bool":{"filter":[{"range":{"rule.level":{"gte":'"$WAZUH_MIN_LEVEL"'}}},{"range":{"timestamp":{"gte":"now-'"$WINDOW"'"}}}]}},"aggs":{"by":{"multi_terms":{"terms":[{"field":"agent.name"},{"field":"rule.id"}],"size":30,"order":{"_count":"desc"}},"aggs":{"last":{"max":{"field":"timestamp"}},"desc":{"terms":{"field":"rule.description","size":1}},"lvl":{"max":{"field":"rule.level"}},"days":{"cardinality":{"script":{"source":"doc[\"timestamp\"].value.toLocalDate().toString()"}}}}}}}'
-if OUT=$(ssh -o ConnectTimeout=10 -o BatchMode=yes wazuh "sudo curl -sk --max-time 20 --cert /etc/wazuh-indexer/certs/admin.pem --key /etc/wazuh-indexer/certs/admin-key.pem -H 'Content-Type: application/json' 'https://127.0.0.1:9200/wazuh-alerts-*/_search' -d '$WQ'" 2>/dev/null) && [[ -n "$OUT" ]]; then
+if OUT=$(ssh -o ConnectTimeout=10 -o BatchMode=yes "$WAZUH_SSH" "sudo curl -sk --max-time 20 --cert /etc/wazuh-indexer/certs/admin.pem --key /etc/wazuh-indexer/certs/admin-key.pem -H 'Content-Type: application/json' 'https://127.0.0.1:9200/wazuh-alerts-*/_search' -d '$WQ'" 2>/dev/null) && [[ -n "$OUT" ]]; then
   OUT="$OUT" python3 - <<'EOF'
 import os, json, datetime
 d = json.loads(os.environ["OUT"])
@@ -114,7 +125,7 @@ fi
 # (agent newer than manager = unsupported) and the AUR agent on minisforum-c had drifted to
 # 4.14.4 — none of it visible here. Read-only: agent_control + apt policy on the Wazuh VM.
 echo "== Wazuh fleet (manager vs agents; agent > manager = UNSUPPORTED) =="
-if OUT=$(ssh -o ConnectTimeout=10 -o BatchMode=yes wazuh 'sudo sh -c '\''
+if OUT=$(ssh -o ConnectTimeout=10 -o BatchMode=yes "$WAZUH_SSH" 'sudo sh -c '\''
   /var/ossec/bin/wazuh-control info | sed -n "s/^WAZUH_VERSION=\"v\(.*\)\"/MGR \1/p"
   apt-cache policy wazuh-manager 2>/dev/null | sed -n "s/^ *Candidate: \([0-9.]*\).*/CAND \1/p"
   for id in $(/var/ossec/bin/agent_control -l | sed -n "s/^ *ID: \([0-9]*\),.*/\1/p" | grep -v "^000$"); do

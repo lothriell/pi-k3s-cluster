@@ -270,7 +270,7 @@ storage: Longhorn + R2 backup / restore flow {
         **longhorn** (default)
         numberOfReplicas: 2
         nodeSelector: (none)
-        used by: gitea, grafana,
+        used by: forgejo, grafana,
         eve-tracker, open-webui,
         alertmanager, loki
       |
@@ -297,7 +297,7 @@ storage: Longhorn + R2 backup / restore flow {
       shape: cylinder
       style.fill: "#B3E5FC"
     }
-    gitea_r: gitea replica A 10Gi {
+    forgejo_r: forgejo replica A 10Gi {
       shape: cylinder
       style.fill: "#B3E5FC"
     }
@@ -321,7 +321,7 @@ storage: Longhorn + R2 backup / restore flow {
         stroke-dash: 3
       }
     }
-    gitea_r2: gitea replica B 10Gi {
+    forgejo_r2: forgejo replica B 10Gi {
       shape: cylinder
       style.fill: "#B3E5FC"
     }
@@ -389,17 +389,21 @@ gitops: GitOps + container image pipeline {
     style.fill: "#FFCC80"
   }
 
-  gitea: Gitea {
-    shape: image
-    icon: https://about.gitea.com/img/logo.svg
+  ghcr: ghcr.io\n(container images) {
+    shape: cloud
+    style.fill: "#BBDEFB"
+  }
+
+  forgejo: Forgejo {
+    shape: package
     style: {
       fill: "#609926"
       font-color: white
     }
     label: |md
-      **Gitea**
-      git host + OCI registry
-      `gitea.example.local`
+      **Forgejo**
+      git host (deploy repo)
+      `forge.example.local`
     |
   }
 
@@ -425,7 +429,7 @@ gitops: GitOps + container image pipeline {
     style.fill: "#BBDEFB"
     label: |md
       **eve-tracker prod**
-      **eve-tracker-dev**
+      **eve-tracker-test**
       (Kustomize overlays)
     |
   }
@@ -435,10 +439,11 @@ gitops: GitOps + container image pipeline {
     style.fill: "#F48FB1"
   }
 
-  dev -> gitea: podman build\n+ push (main/dev)
-  gitea -> image_updater: poll registry (2m interval) {style.stroke: "#FF5722"}
-  image_updater -> gitea: commit digest\nto kustomization.yaml {style.stroke: "#4CAF50"}
-  gitea -> argocd: main branch change
+  dev -> ghcr: podman build\n+ push (latest/test)
+  dev -> forgejo: git push
+  ghcr -> image_updater: poll registry (2m interval) {style.stroke: "#FF5722"}
+  image_updater -> forgejo: commit digest\nto kustomization.yaml {style.stroke: "#4CAF50"}
+  forgejo -> argocd: main branch change
   argocd -> cluster_apps: sync\n(kustomize + digest override)
   cluster_apps -> cloudflare: ingress via Cloudflared\n`eve.example.com` {style.stroke: "#F06292"}
   cloudflare -> dev: HTTPS from anywhere\n(authenticated)

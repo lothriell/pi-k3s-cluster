@@ -34,6 +34,18 @@ config:
         valid_status_codes: []        # default: 2xx
         follow_redirects: true
         preferred_ip_protocol: "ip4"
+    # Key-protected plain-HTTP endpoints probed WITHOUT a key (odin's LLM gateway,
+    # `blackbox-odin` job, 2026-12-20): a 401 proves the listener + network path is up
+    # without putting a client key in this committed file. Inference itself is probed
+    # on odin (llm-probe.sh → textfile llm_probe_*).
+    http_401_plain:
+      prober: http
+      timeout: 10s
+      http:
+        valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+        valid_status_codes: [401]
+        follow_redirects: false
+        preferred_ip_protocol: "ip4"
 
 resources:
   requests:

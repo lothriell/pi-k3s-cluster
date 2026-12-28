@@ -1,0 +1,14 @@
+---
+# Source allowlist for the unauthenticated LLM APIs on the GPU box (2026-12-21).
+#
+# Ollama (:11434) and the llama.cpp router (:8090) have no auth and Docker publishes them on
+# 0.0.0.0, bypassing any host firewall (ufw stays off on this K3s node: a ufw DROP broke
+# flannel VXLAN, see memory feedback_arch_k3s_node). A DOCKER-USER rule set drops NEW
+# connections to these ports unless they come from an allowed source. Only these ports are
+# matched, so VXLAN, kubelet and every other published port are untouched.
+llm_port_guard_ports: [8090, 11434]   # HOST ports (matched as the pre-DNAT destination)
+
+# Required, set in the gitignored group_vars/all/main.yml (`llm_api_allowed_cidrs`): pod CIDR,
+# both cluster node subnets (the home one also carries tailnet clients via the subnet
+# routers, e.g. the macmini's weekly odin eval) and the tailnet itself.
+llm_port_guard_allowed_cidrs: "{{ llm_api_allowed_cidrs }}"

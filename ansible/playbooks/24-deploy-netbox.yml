@@ -32,7 +32,7 @@
   become: false
 
   vars:
-    netbox_chart_version: "8.4.7"  # 2026-12-13: 8.4.6 → 8.4.7, bundled postgresql subchart 18.12.33 → .34 only (unused, we run netbox-pg); 2026-12-12: 8.4.5 → 8.4.6; chart default image v4.7.7, ours stays pinned (2026-12-10: 8.4.4 → 8.4.5, appVersion/image default only; 2026-12-06: 8.4.3 → 8.4.4, labels only; 2026-12-01: 8.4.1 → 8.4.3, labels only; 2026-11-29 late: 8.4.0 → 8.4.1, labels only; 2026-11-29: 8.3.115 → 8.4.0, adds GRANIAN_WORKERS=1 env = granian default, no image change; 11-27: 8.3.112 → 8.3.115, labels only; 11-24: 8.3.109 → 8.3.112, labels only)
+    netbox_chart_version: "8.5.0"  # 2026-12-20: 8.4.7 → 8.5.0, render = valkey subchart version labels only (images identical); 2026-12-13: 8.4.6 → 8.4.7, bundled postgresql subchart 18.12.33 → .34 only (unused, we run netbox-pg); 2026-12-12: 8.4.5 → 8.4.6; chart default image v4.7.7, ours stays pinned (2026-12-10: 8.4.4 → 8.4.5, appVersion/image default only; 2026-12-06: 8.4.3 → 8.4.4, labels only; 2026-12-01: 8.4.1 → 8.4.3, labels only; 2026-11-29 late: 8.4.0 → 8.4.1, labels only; 2026-11-29: 8.3.115 → 8.4.0, adds GRANIAN_WORKERS=1 env = granian default, no image change; 11-27: 8.3.112 → 8.3.115, labels only; 11-24: 8.3.109 → 8.3.112, labels only)
     # image (netbox_image_repository/tag in main.yml) pins NetBox v4.7.4 +
     # diode plugin 1.18.3 (4.7.x needs plugin >= 1.17.0).
     netbox_values: "{{ playbook_dir }}/../../k8s/netbox/values-netbox.yml"

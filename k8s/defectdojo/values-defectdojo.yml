@@ -50,6 +50,17 @@ django:
 
   nodeSelector:
     kubernetes.io/arch: amd64
+  # 2026-12-23: home site first (minisforum-c / hel hold both copies of the pg + media
+  # volumes, Longhorn tag home-storage) — remote pods would read them over Site Magic.
+  affinity: &dojo_home_affinity
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          preference:
+            matchExpressions:
+              - { key: topology.kubernetes.io/zone, operator: In, values: [home] }
+  tolerations: &dojo_home_tolerations
+    - { key: storage-only, operator: Equal, value: "true", effect: PreferNoSchedule }
 
   # The media PVC is RWO and only the django pod mounts it. With the chart's
   # default RollingUpdate the new pod is often scheduled onto another amd64
@@ -117,10 +128,14 @@ celery:
   beat:
     nodeSelector:
       kubernetes.io/arch: amd64
+    affinity: *dojo_home_affinity
+    tolerations: *dojo_home_tolerations
   worker:
     replicas: 1
     nodeSelector:
       kubernetes.io/arch: amd64
+    affinity: *dojo_home_affinity
+    tolerations: *dojo_home_tolerations
     resources:
       requests:
         cpu: 100m
@@ -139,6 +154,8 @@ initializer:
   keepSeconds: 1800
   nodeSelector:
     kubernetes.io/arch: amd64
+  affinity: *dojo_home_affinity
+  tolerations: *dojo_home_tolerations
 
 # -- Postgres: EXTERNAL since 2026-10-17 -----------------------------------------
 # The bundled bitnami/postgresql sub-chart is off: Bitnami ended free versioned
@@ -174,6 +191,8 @@ valkey:
     enabled: false
   nodeSelector:
     kubernetes.io/arch: amd64
+  affinity: *dojo_home_affinity
+  tolerations: *dojo_home_tolerations
 
 # -- Monitoring: off for now (no nginx-exporter sidecar; Prometheus scrape
 # can be added later via extraScrapeConfigs if wanted).

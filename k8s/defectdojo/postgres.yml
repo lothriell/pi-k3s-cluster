@@ -79,6 +79,16 @@ spec:
     spec:
       nodeSelector:
         kubernetes.io/arch: amd64
+      # 2026-12-23: home site first — both copies of the data volume live on minisforum-c / hel.
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - { key: topology.kubernetes.io/zone, operator: In, values: [home] }
+      tolerations:
+        - { key: storage-only, operator: Equal, value: "true", effect: PreferNoSchedule }
       securityContext:
         runAsUser: 999
         runAsGroup: 999

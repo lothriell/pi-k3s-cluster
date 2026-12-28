@@ -14,9 +14,9 @@
     # Pinned 2026-11-04 (was unpinned = whatever argo/argo-cd is latest): the
     # 10.11.7 digest run would otherwise have jumped straight to 10.12.x =
     # ArgoCD v3.6 (minor). Bump deliberately after reading the upgrade notes.
-    argocd_chart_version: "10.20.9"   # app v3.6.6 (2026-12-12: 10.20.6 → 10.20.9; 2026-12-10: 10.20.4 → 10.20.6, Chart.yaml sources only; 2026-12-03: 10.20.2 → 10.20.4, v3.6.4 + bitbucket altssh known_hosts; 2026-12-01: 10.20.0 → 10.20.2, render = NetworkPolicy namespaceSelector formatting only; 2026-11-27: 10.18.3 → 10.20.0, v3.6.3 + SA token off on repo-server/redis; 11-24: 10.18.2 → 10.18.3, render = labels only; 11-20: 10.18.1 → 10.18.2; 11-12: 3.5 → 3.6)
+    argocd_chart_version: "10.20.14"   # app v3.6.7 (2026-12-27: 10.20.13 → 10.20.14, same images; 2026-12-23: 10.20.12 → 10.20.13; 2026-12-17: 10.20.9 → 10.20.12, same images; 2026-12-12: 10.20.6 → 10.20.9; 2026-12-10: 10.20.4 → 10.20.6, Chart.yaml sources only; 2026-12-03: 10.20.2 → 10.20.4, v3.6.4 + bitbucket altssh known_hosts; 2026-12-01: 10.20.0 → 10.20.2, render = NetworkPolicy namespaceSelector formatting only; 2026-11-27: 10.18.3 → 10.20.0, v3.6.3 + SA token off on repo-server/redis; 11-24: 10.18.2 → 10.18.3, render = labels only; 11-20: 10.18.1 → 10.18.2; 11-12: 3.5 → 3.6)
     # Pinned 2026-11-29 (DR-5 pre-drill): was unpinned = whatever the repo had at rebuild time.
-    image_updater_chart_version: "1.5.2"   # 2026-12-12: 1.5.1 → 1.5.2 (app v1.5.0); 2026-12-10: 1.5.0 → 1.5.1 (values comment only, app v1.5.0)
+    image_updater_chart_version: "1.5.4"   # 2026-12-21: 1.5.3 → 1.5.4 (service.externalIPs rendering fix only, app v1.5.1, unused here); 2026-12-17: 1.5.2 → 1.5.3 (app v1.5.1, arm64 checked); 2026-12-12: 1.5.1 → 1.5.2 (app v1.5.0); 2026-12-10: 1.5.0 → 1.5.1 (values comment only, app v1.5.0)
     argocd_values: "{{ playbook_dir }}/../../k8s/argocd/values-argocd.yml"
     image_updater_values: "{{ playbook_dir }}/../../k8s/argocd/values-image-updater.yml"
 
@@ -93,7 +93,7 @@
       changed_when: false
       tags: [argocd]
 
-    # -- Gitea repo credentials for ArgoCD -------------------------------------
+    # -- Gitea repo credentials (unused since 2026-12-24, goes with T17) -------------------------------------
 
     - name: Create Gitea repository secret for ArgoCD
       ansible.builtin.shell: |
@@ -115,17 +115,47 @@
       changed_when: false
       tags: [argocd]
 
+    # -- Forgejo repo credentials for ArgoCD + Image Updater write-back --------
+    # The eve-tracker deploy repo moved Gitea → Forgejo (2026-12-24). The bot
+    # (vault forgejo_argocd_*) is a restricted non-admin user: write
+    # collaborator on the deploy repo only, token scope write:repository —
+    # never the Forgejo admin, which reaches every personal repo.
+    - name: Create Forgejo repository secret for ArgoCD
+      ansible.builtin.shell: |
+        kubectl apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Secret
+        metadata:
+          name: forgejo-repo-creds
+          namespace: argocd
+          labels:
+            argocd.argoproj.io/secret-type: repo-creds
+        type: Opaque
+        stringData:
+          type: git
+          url: http://forgejo-http.forgejo.svc.cluster.local:3000
+          username: {{ forgejo_argocd_user }}
+          password: {{ forgejo_argocd_token }}
+        EOF
+      no_log: true
+      changed_when: false
+      tags: [argocd]
+
     # -- ArgoCD OIDC client secret (authentik SSO) -----------------------------
     # values-argocd.yml references `$argocd-oidc:client_secret`; the secret was
     # hand-made during the 2026-05 SSO rollout and nothing recreated it on
     # rebuild (found in the 2026-08-30 DR-5 dry-run sweep). The client secret
     # is in vault; the matching value also lives in authentik's provider
     # config (restored with its postgres volume), so SSO survives a rebuild.
+    # The part-of label is required: without it ArgoCD ignores the secret and
+    # SSO login fails ("secret key does not exist in secret", 2026-12-27).
     - name: Create ArgoCD OIDC client secret (vault)
       ansible.builtin.shell: |
         kubectl -n argocd create secret generic argocd-oidc \
           --from-literal=client_secret='{{ authentik_oidc_client_secret_argocd }}' \
-          --dry-run=client -o yaml | kubectl apply -f -
+          --dry-run=client -o yaml | \
+        kubectl label --local -f - app.kubernetes.io/part-of=argocd -o yaml --dry-run=client | \
+        kubectl apply -f -
       no_log: true
       changed_when: false
       tags: [argocd, oidc]
@@ -157,7 +187,7 @@
       tags: [argocd, eve-apps]
 
     # -- ArgoCD Image Updater (CRD-based v1.1+) --------------------------------
-    # Watches the Gitea container registry and patches Application specs
+    # Watches ghcr.io and patches Application specs
     # with digest-pinned images. Must be installed AFTER ArgoCD itself but
     # BEFORE any ImageUpdater CRDs are applied (it brings the CRD). See
     # k8s/argocd/values-image-updater.yml.example for the vars it reads.
@@ -193,7 +223,7 @@
           doesn't exist. To enable it:
             cp k8s/argocd/values-image-updater.yml.example \
                k8s/argocd/values-image-updater.yml
-            # edit the Gitea registry prefix and GITEA_CREDS token
+            # edit the GHCR_CREDS token
             ansible-playbook playbooks/07-deploy-argocd.yml --tags image-updater
       when: not iu_values_stat.stat.exists
       tags: [argocd, image-updater]

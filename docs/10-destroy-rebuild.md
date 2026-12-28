@@ -90,8 +90,8 @@ Be aware of what goes away:
 | Lost | Why |
 |------|-----|
 | **All Kubernetes workloads** | Pods, Deployments, Services -- all gone. |
-| **All Helm releases** | Prometheus, Grafana, Gitea -- uninstalled. |
-| **Gitea repositories and data** | Stored on persistent volumes that get deleted with K3s. **Back up your repos first!** |
+| **All Helm releases** | Prometheus, Grafana, Forgejo -- uninstalled. |
+| **Forgejo repositories and data** | Stored on persistent volumes that get deleted with K3s. **Back up your repos first!** |
 | **Grafana dashboards** (custom ones) | If you imported dashboards beyond the defaults, note their IDs. |
 | **The Cloudflare tunnel K8s secret** | The tunnel still exists in Cloudflare, but you will need to re-create the Kubernetes secret. |
 
@@ -99,12 +99,12 @@ Be aware of what goes away:
 
 ## Back up before you nuke
 
-### Gitea repositories
+### Forgejo repositories
 
-If you have repos in Gitea you care about, clone them to your Mac first:
+If you have repos in Forgejo you care about, clone them to your Mac first:
 
 ```bash
-git clone https://gitea.yourdomain.com/youruser/your-repo.git
+git clone https://forge.yourdomain.com/youruser/your-repo.git
 ```
 
 Or if using port-forward:
@@ -164,7 +164,7 @@ This single command runs all the playbooks in order:
 4. MetalLB configuration
 5. cert-manager installation
 6. Monitoring stack (Prometheus + Grafana)
-7. Gitea deployment
+7. Forgejo deployment, then ArgoCD (which pulls the app manifests from Forgejo)
 
 The rebuild takes about **10-15 minutes**. Most of that time is Helm
 downloading container images to the Pis.
@@ -224,17 +224,17 @@ kubectl port-forward -n monitoring svc/grafana 3000:80
 
 Re-import any community dashboards you were using (e.g., ID 15757).
 
-### Gitea
+### Forgejo
 
 ```bash
-kubectl get pods -n gitea
+kubectl get pods -n forgejo
 ```
 
 All pods should be Running. Port-forward and go through the initial setup
 again:
 
 ```bash
-kubectl port-forward -n gitea svc/gitea-http 3030:3000
+kubectl port-forward -n forgejo svc/forgejo-http 3030:3000
 ```
 
 Create your admin account, then push your backed-up repos.
@@ -245,7 +245,7 @@ Create your admin account, then push your backed-up repos.
 kubectl get pods -n cloudflare
 ```
 
-Visit `https://grafana.yourdomain.com` and `https://gitea.yourdomain.com` to
+Visit `https://grafana.yourdomain.com` and `https://forge.yourdomain.com` to
 confirm external access works.
 
 ---
@@ -267,7 +267,7 @@ confirm external access works.
   file in `~/.cloudflared/`, you will need to delete the tunnel in Cloudflare
   and create a new one. Keep a copy somewhere safe (like a password manager).
 
-- **Gitea data does not survive a nuke.** Always back up repositories to your
+- **Forgejo data does not survive a nuke.** Always back up repositories to your
   Mac before destroying the cluster. You could also push important repos to
   GitHub as a secondary remote.
 
@@ -288,7 +288,7 @@ confirm external access works.
 - [ ] You ran `make all` and the cluster was rebuilt
 - [ ] All 4 nodes show Ready in `kubectl get nodes`
 - [ ] Grafana is accessible and showing data
-- [ ] Gitea is accessible and you re-created your admin account
+- [ ] Forgejo is accessible and you re-created your admin account
 - [ ] Cloudflare Tunnel is working (external URLs load)
 - [ ] You feel confident you can rebuild from scratch
 
@@ -306,7 +306,7 @@ From here you can:
 - **Add M.2 NVMe storage** -- give your Pis fast, persistent storage and set
   up Longhorn.
 - **Set up GitOps with Flux or ArgoCD** -- automatically deploy changes when
-  you push to Gitea.
+  you push to Forgejo.
 - **Explore Cloudflare Access** -- add authentication in front of your public
   services.
 - **Try GitLab** -- with M.2 drives and more storage, you can run the full

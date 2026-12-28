@@ -34,7 +34,7 @@
 #
 #   5. Configure DNS (for each hostname you want to expose):
 #        cloudflared tunnel route dns pi-cluster grafana.yourdomain.com
-#        cloudflared tunnel route dns pi-cluster gitea.yourdomain.com
+#        cloudflared tunnel route dns pi-cluster forge.yourdomain.com
 #
 #   6. Update the ConfigMap (cloudflared-config.yml) with your tunnel ID and
 #      hostnames, then apply both files:
@@ -83,7 +83,7 @@ spec:
       containers:
         - name: cloudflared
           # The official Cloudflare image supports linux/arm64
-          image: cloudflare/cloudflared:2026.12.0
+          image: cloudflare/cloudflared:2026.12.2
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

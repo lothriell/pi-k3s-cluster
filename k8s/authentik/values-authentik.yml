@@ -29,7 +29,7 @@ global:
   # the Authentik server image so server + worker share the tag.
   image:
     repository: ghcr.io/goauthentik/server
-    tag: "2026.11.0"
+    tag: "2026.11.1"
     pullPolicy: IfNotPresent
 
 # -- Authentik configuration --------------------------------------------------
@@ -85,6 +85,14 @@ server:
   # belongs on roomier disks per memory `feedback_longhorn_storage_class_default`.
   nodeSelector:
     kubernetes.io/arch: amd64
+  # 2026-12-23: home site first (every SSO login from home crossed Site Magic; the pg volume keeps its cross-site copy for DR)
+  affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          preference:
+            matchExpressions:
+              - { key: topology.kubernetes.io/zone, operator: In, values: [home] }
 
 # -- Authentik worker (background tasks: outpost reconciliation, blueprints) --
 
@@ -107,6 +115,14 @@ worker:
 
   nodeSelector:
     kubernetes.io/arch: amd64
+  # 2026-12-23: home site first (same as the server)
+  affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          preference:
+            matchExpressions:
+              - { key: topology.kubernetes.io/zone, operator: In, values: [home] }
 
 # -- Bundled Postgres (bitnami/postgresql sub-chart) --------------------------
 
@@ -137,6 +153,14 @@ postgresql:
     # Schedule on x86 to match the Longhorn storage-class affinity
     nodeSelector:
       kubernetes.io/arch: amd64
+    # 2026-12-23: home site first (next to the server and worker)
+    affinity:
+      nodeAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+                - { key: topology.kubernetes.io/zone, operator: In, values: [home] }
 
 # -- Outposts (none for wave 1) -----------------------------------------------
 # Wave 3 will add a forward-auth proxy outpost for Prometheus/Alertmanager/

@@ -1,11 +1,12 @@
 # NetworkPolicy: forgejo namespace
 #
-# Personal git server — simpler than Gitea's policy.
-# No ArgoCD or Trivy access needed (no CI/CD pipeline, no container registry).
+# Personal git server; since 2026-12-24 also the ArgoCD source for the
+# eve-tracker deploy repo (moved from Gitea). No container registry → no Trivy.
 #
 # Traffic allowed:
 #   - Traefik (kube-system) → forgejo-http:3000 (web UI + git over HTTPS)
 #   - Prometheus (monitoring ns) → forgejo-http:3000 (future metrics scraping)
+#   - ArgoCD + Image Updater (argocd ns) → forgejo-http:3000 (git pull + write-back)
 #   - Any source → forgejo-ssh:2222 (NodePort 30023 for git over SSH)
 ---
 apiVersion: networking.k8s.io/v1
@@ -29,6 +30,13 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 3000
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: argocd
       ports:
         - protocol: TCP
           port: 3000

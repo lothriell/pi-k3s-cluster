@@ -14,12 +14,12 @@
   vars:
     # Pinned 2026-11-12 (was unpinned): 29.46.0 → 29.47.0 landed mid-run on 11-09 because the
     # deploy does `helm repo update`. Bump deliberately after a render-diff.
-    prometheus_chart_version: "31.2.0"   # app v3.17.0 (2026-12-12: 31.0.2 → 31.2.0, prometheus v3.17.0 + kube-state-metrics v2.21.0, both arm64; 2026-12-03: 31.0.1 → 31.0.2, render = labels only; 2026-12-02: 31.0.0 → 31.0.1, kube-state-metrics subchart 9.1.1, render = labels only; 2026-11-29: 30.0.1 → 31.0.0, restricted-PSS defaults; our server securityContext is explicit → only node-exporter gains seccomp RuntimeDefault; 11-27: 30.0.0 → 30.0.1, alertmanager v0.35.1; 11-24: 29.48.0 → 30.0.0, node-exporter fs defaults → defaultArgs; 11-23: 29.47.2 → 29.48.0)
+    prometheus_chart_version: "31.3.4"   # app v3.17.0 (2026-12-28: 31.3.1 → 31.3.4, render = labels only; 2026-12-17: 31.2.0 → 31.3.1, config-reloader v0.96.0, arm64 checked; 2026-12-12: 31.0.2 → 31.2.0, prometheus v3.17.0 + kube-state-metrics v2.21.0, both arm64; 2026-12-03: 31.0.1 → 31.0.2, render = labels only; 2026-12-02: 31.0.0 → 31.0.1, kube-state-metrics subchart 9.1.1, render = labels only; 2026-11-29: 30.0.1 → 31.0.0, restricted-PSS defaults; our server securityContext is explicit → only node-exporter gains seccomp RuntimeDefault; 11-27: 30.0.0 → 30.0.1, alertmanager v0.35.1; 11-24: 29.48.0 → 30.0.0, node-exporter fs defaults → defaultArgs; 11-23: 29.47.2 → 29.48.0)
     # Pinned 2026-11-29 (DR-5 pre-drill): was unpinned = whatever the repo had at rebuild time.
     grafana_chart_version: "10.5.15"
-    alloy_chart_version: "1.16.1"   # 2026-12-10: 1.16.0 → 1.16.1 (app v1.22.1: loki.source.file long-line buffer fix + x/crypto CVE; arm64 checked)
+    alloy_chart_version: "1.17.0"   # 2026-12-17: 1.16.1 → 1.17.0 (app v1.23.0, arm64 checked); 2026-12-10: 1.16.0 → 1.16.1 (app v1.22.1: loki.source.file long-line buffer fix + x/crypto CVE; arm64 checked)
     smartctl_exporter_chart_version: "0.20.1"   # 2026-12-06: 0.19.3 → 0.20.1 (labels only, app v0.15.0); 11-29: 0.19.2 → 0.19.3
-    blackbox_exporter_chart_version: "12.1.1"   # 2026-12-10: 12.1.0 → 12.1.1 (selfservicemonitor indent fix only). 2026-12-06: 12.0.0 → 12.1.0 (app v0.29.1 → v0.30.0: bugfixes + 2 Go CVEs; arm64 checked)
+    blackbox_exporter_chart_version: "13.0.1"   # 2026-12-28: 12.1.1 → 13.0.1 (breaking = Gateway API route names, unused here; render = labels only). 2026-12-10: 12.1.0 → 12.1.1 (selfservicemonitor indent fix only). 2026-12-06: 12.0.0 → 12.1.0 (app v0.29.1 → v0.30.0: bugfixes + 2 Go CVEs; arm64 checked)
     prometheus_values_template: "{{ playbook_dir }}/../../k8s/monitoring/values-prometheus.yml.j2"
     prometheus_values_rendered: "/tmp/values-prometheus.rendered.yml"
     grafana_values: "{{ playbook_dir }}/../../k8s/monitoring/values-grafana.yml"
@@ -361,13 +361,68 @@
       changed_when: "'configured' in tailscale_dashboard.stdout"
       tags: [grafana, tailscale-monitor]
 
+    # odin (Mac Studio LLM box, ~/claude/odin): macmon, probe + per-client gateway counts
+    # (node_exporter textfile), Pushgateway odin_eval. 2026-12-21.
+    - name: Deploy odin LLM Grafana dashboard
+      ansible.builtin.shell: |
+        kubectl create configmap odin-llm-dashboard \
+          --namespace monitoring \
+          --from-file=odin-llm.json={{ playbook_dir }}/../../k8s/monitoring/dashboards/odin-llm.json \
+          --dry-run=client -o yaml | \
+        kubectl label --local -f - grafana_dashboard=1 -o yaml --dry-run=client | \
+        kubectl apply -f -
+      register: odin_dashboard
+      changed_when: "'configured' in odin_dashboard.stdout or 'created' in odin_dashboard.stdout"
+      tags: [grafana, odin]
+
+    # Macs (odin + macmini, 2026-12-23): macmon power/temps + memory, host picker.
+    - name: Deploy Macs Grafana dashboard
+      ansible.builtin.shell: |
+        kubectl create configmap macs-dashboard \
+          --namespace monitoring \
+          --from-file=macs.json={{ playbook_dir }}/../../k8s/monitoring/dashboards/macs.json \
+          --dry-run=client -o yaml | \
+        kubectl label --local -f - grafana_dashboard=1 -o yaml --dry-run=client | \
+        kubectl apply -f -
+      register: macs_dashboard
+      changed_when: "'configured' in macs_dashboard.stdout or 'created' in macs_dashboard.stdout"
+      tags: [grafana, odin, macs]
+
+    # Linux (2026-12-23): fleet power (RAPL / Pi PMIC via role node-power, Macs, GPU) + per-host
+    # temps, memory, storage, host picker.
+    - name: Deploy Linux power Grafana dashboard
+      ansible.builtin.shell: |
+        kubectl create configmap linux-power-dashboard \
+          --namespace monitoring \
+          --from-file=linux-power.json={{ playbook_dir }}/../../k8s/monitoring/dashboards/linux-power.json \
+          --dry-run=client -o yaml | \
+        kubectl label --local -f - grafana_dashboard=1 -o yaml --dry-run=client | \
+        kubectl apply -f -
+      register: linux_power_dashboard
+      changed_when: "'configured' in linux_power_dashboard.stdout or 'created' in linux_power_dashboard.stdout"
+      tags: [grafana, linux-power]
+
+    # Power & cost (2026-12-23): fleet watts × VT/NT tariff (recording rules power-cost,
+    # tariff in the inventory electricity_*).
+    - name: Deploy Power & cost Grafana dashboard
+      ansible.builtin.shell: |
+        kubectl create configmap power-cost-dashboard \
+          --namespace monitoring \
+          --from-file=power-cost.json={{ playbook_dir }}/../../k8s/monitoring/dashboards/power-cost.json \
+          --dry-run=client -o yaml | \
+        kubectl label --local -f - grafana_dashboard=1 -o yaml --dry-run=client | \
+        kubectl apply -f -
+      register: power_cost_dashboard
+      changed_when: "'configured' in power_cost_dashboard.stdout or 'created' in power_cost_dashboard.stdout"
+      tags: [grafana, power-cost]
+
     # -- Loki ------------------------------------------------------------------
 
     - name: Deploy Loki via Helm (single-binary, x86-pinned)
       ansible.builtin.shell: |
         helm upgrade --install loki grafana/loki \
           --namespace monitoring \
-          --version 7.7.0 \
+          --version 7.8.0 \
           -f {{ playbook_dir }}/../../k8s/monitoring/values-loki.yml
       register: loki_helm
       changed_when: "'STATUS: deployed' in loki_helm.stdout or 'has been upgraded' in loki_helm.stdout"

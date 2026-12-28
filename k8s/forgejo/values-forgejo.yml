@@ -1,9 +1,8 @@
 # =============================================================================
 # Helm Values: forgejo (OCI chart)
 # =============================================================================
-# Personal self-hosted Git service running alongside Gitea. Forgejo handles
-# private repos (dotfiles, kubernetes) for Mac/Windows sync via Tailscale.
-# Gitea stays untouched — it owns the eve-tracker CI/CD pipeline.
+# Self-hosted Git service: private repos (dotfiles, kubernetes, …) and, since
+# 2026-12-24, the eve-tracker deploy repo that ArgoCD pulls from.
 #
 # Chart: oci://code.forgejo.org/forgejo-helm/forgejo
 # Install with:
@@ -130,7 +129,7 @@ gitea:
       TYPE: channel
 
     server:
-      # TODO CHANGEME -- replace with your forge.<local_domain>
+      # Placeholders: playbook 06 overrides these three via --set from local_domain.
       DOMAIN: forge.example.local
       ROOT_URL: http://forge.example.local
       SSH_DOMAIN: forge.example.local

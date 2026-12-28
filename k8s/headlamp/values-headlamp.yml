@@ -46,18 +46,16 @@ resources:
     memory: 128Mi
 
 # -- Writable paths (readOnlyRootFilesystem requires emptyDir for runtime writes)
+# Chart 0.47.0+: Headlamp keeps its config at XDG_CONFIG_HOME=/tmp/.config (inside the /tmp
+# emptyDir); the old /home/headlamp/.config mount is refused by the chart (removed 2026-12-23).
 
 volumes:
   - name: tmp
-    emptyDir: {}
-  - name: headlamp-config
     emptyDir: {}
 
 volumeMounts:
   - name: tmp
     mountPath: /tmp
-  - name: headlamp-config
-    mountPath: /home/headlamp/.config
 
 # -- Ingress (disabled — handled by local-ingress.yml.j2 Traefik routes) -----
 
