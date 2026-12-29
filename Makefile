@@ -119,6 +119,10 @@ gpu-exporter: ## NVIDIA GPU exporter container next to Ollama on gpu_servers (pl
 pve-monitoring: ## Proxmox host exporters — node-exporter + SMART collector + prometheus-pve-exporter (playbook 35, task #87.1)
 	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/35-pve-monitoring.yml
 
+.PHONY: pve-templates
+pve-templates: ## Proxmox cloud-init VM templates (Debian 13, Ubuntu 26.04) with the fleet SSH keys; existing ones are left alone (playbook 46)
+	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/46-pve-templates.yml $(ARGS)
+
 .PHONY: pve-vzdump
 pve-vzdump: ## Proxmox vzdump of the stateful VMs (wazuh, g-01) to a thin LV on the boot SSD, job defined but off (playbook 34) — ARGS="-e run_now=true" backs up now
 	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/34-pve-vzdump.yml $(ARGS)

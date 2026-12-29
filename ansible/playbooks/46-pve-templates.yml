@@ -1,0 +1,83 @@
+# =============================================================================
+# Playbook 46: Proxmox cloud-init VM templates
+# =============================================================================
+# Builds a template from each official cloud image in `pve_templates`: checksum-
+# verified download, `personal_user` with `ssh_pubkey`, DHCP,
+# and qemu-guest-agent installed at first boot (cloud images ship without it)
+# through a vendor-data snippet. Clones keep using that snippet, so do not
+# delete it from the `local` storage.
+#
+# Ubuntu 26.04: the FIRST boot of a clone waits 2 min in networkd-wait-online
+# (the NIC is only renamed to eth0 on the next boot) and the DHCP address can
+# change after that reboot. Reboot a new clone once before noting its address.
+#
+# An existing template is never changed: to refresh one, give it a new vmid
+# here, run this, test a clone, then remove the old template by hand.
+#
+# Usage:  make pve-templates
+# =============================================================================
+
+- name: Proxmox VM templates
+  hosts: proxmox_hosts
+  become: true
+  gather_facts: false
+  vars:
+    pve_template_storage: VMdata
+    pve_image_dir: /var/lib/vz/template/iso
+    pve_templates:
+      - vmid: 9004
+        name: Debian13GoldenImage
+        url: https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
+        checksum: "sha512:https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS"
+      - vmid: 9005
+        name: Ubuntu2604GoldenImage
+        url: https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-amd64.img
+        checksum: "sha256:https://cloud-images.ubuntu.com/releases/26.04/release/SHA256SUMS"
+  tasks:
+    - name: Read existing VM configs
+      ansible.builtin.command: "qm config {{ item.vmid }}"
+      loop: "{{ pve_templates }}"
+      loop_control: { label: "{{ item.name }}" }
+      register: existing
+      changed_when: false
+      failed_when: existing.rc != 0 and 'does not exist' not in existing.stderr
+
+    - name: Stop on a VM ID that is taken by something other than the template
+      ansible.builtin.assert:
+        that: "item.rc != 0 or ('template: 1' in item.stdout and ('name: ' ~ item.item.name) in item.stdout)"
+        fail_msg: "VM {{ item.item.vmid }} exists but is not the template {{ item.item.name }} (half-built by a failed run?)"
+      loop: "{{ existing.results }}"
+      loop_control: { label: "{{ item.item.name }}" }
+
+    - name: Read the content types of the local storage
+      ansible.builtin.command: pvesh get /storage/local --output-format json
+      register: local_storage
+      changed_when: false
+
+    - name: Allow snippets on the local storage
+      ansible.builtin.command: "pvesm set local --content {{ (local_content + ['snippets']) | join(',') }}"
+      vars:
+        local_content: "{{ (local_storage.stdout | from_json).content.split(',') }}"
+      when: "'snippets' not in local_content"
+
+    - name: Snippet directory
+      ansible.builtin.file:
+        path: /var/lib/vz/snippets
+        state: directory
+        mode: "0755"
+
+    - name: Vendor-data that installs the guest agent
+      ansible.builtin.copy:
+        dest: /var/lib/vz/snippets/guest-agent.yml
+        mode: "0644"
+        content: |
+          #cloud-config
+          package_update: true
+          packages: [qemu-guest-agent]
+          runcmd:
+            - [systemctl, enable, --now, qemu-guest-agent]
+
+    - name: Build the missing templates
+      ansible.builtin.include_tasks: tasks/pve-template.yml
+      loop: "{{ existing.results | selectattr('rc', 'ne', 0) | map(attribute='item') }}"
+      loop_control: { loop_var: tpl, label: "{{ tpl.name }}" }

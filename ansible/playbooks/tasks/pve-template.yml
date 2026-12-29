@@ -1,0 +1,51 @@
+# Included by 46-pve-templates.yml, once per missing template (`tpl`).
+- name: "{{ tpl.name }}: download the image"
+  ansible.builtin.get_url:
+    url: "{{ tpl.url }}"
+    dest: "{{ pve_image_dir }}/{{ tpl.url | basename }}"
+    checksum: "{{ tpl.checksum }}"
+    mode: "0644"
+
+- name: "{{ tpl.name }}: SSH keys file"
+  ansible.builtin.copy:
+    dest: "/run/pve-template-{{ tpl.vmid }}.pub"
+    content: "{{ ssh_pubkey }}\n"
+    mode: "0600"
+
+- name: "{{ tpl.name }}: create the VM"
+  ansible.builtin.command:
+    argv:
+      - qm
+      - create
+      - "{{ tpl.vmid }}"
+      - --name={{ tpl.name }}
+      - --tags=Template
+      - --ostype=l26
+      - --cores=1
+      - --cpu=host
+      - --memory=2048
+      - --scsihw=virtio-scsi-single
+      - --scsi0={{ pve_template_storage }}:0,import-from={{ pve_image_dir }}/{{ tpl.url | basename }},iothread=1,discard=on
+      - --ide0={{ pve_template_storage }}:cloudinit
+      - --boot=order=scsi0
+      - --serial0=socket
+      - --net0=virtio,bridge=vmbr0,firewall=1
+      - --agent=1,fstrim_cloned_disks=1
+      - --ipconfig0=ip=dhcp
+      - --ciuser={{ personal_user }}
+      - --sshkeys=/run/pve-template-{{ tpl.vmid }}.pub
+      - --cicustom=vendor=local:snippets/guest-agent.yml
+  changed_when: true
+
+- name: "{{ tpl.name }}: grow the disk to 32G"
+  ansible.builtin.command: "qm disk resize {{ tpl.vmid }} scsi0 32G"
+  changed_when: true
+
+- name: "{{ tpl.name }}: convert to a template"
+  ansible.builtin.command: "qm template {{ tpl.vmid }}"
+  changed_when: true
+
+- name: "{{ tpl.name }}: remove the keys file"
+  ansible.builtin.file:
+    path: "/run/pve-template-{{ tpl.vmid }}.pub"
+    state: absent
