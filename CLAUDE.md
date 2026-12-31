@@ -40,7 +40,7 @@ Other managed nodes (via Tailscale):
     (minisforum-c is a K3s agent AND the GPU/LLM box: RTX 3090, Ollama via
      Docker. The former separate "gpu-1" inventory identity was removed
      2026-07-24 — one machine, one IP.)
-  arch-t-01, cachy-t-01    — Desktops (Arch/CachyOS)
+  arch-t-01, cachy-t-01    — Desktops (Arch/CachyOS), REMOTE site
   loki, freyr, hel         — Omarchy desktops (loki laptop; freyr + hel SFFs)
 ```
 
@@ -73,22 +73,13 @@ Developer → podman multi-arch build on Mac → push to ghcr.io (private)
 - Images live on **ghcr.io** since DR-3 (2026-08-30, registry decoupling): a nuked
   cluster can still pull them. Pull via `ghcr-registry` dockerconfigjson secrets in the
   eve namespaces; PAT in vault `ghcr_token` (classic, write:packages — ghcr rejects
-  fine-grained tokens). The **in-cluster Gitea registry is DEPRECATED for new pushes**
-  (still running, old tags remain); future apps default to ghcr.io.
-- K8s manifests stored in the Forgejo repo `eve-tracking-jobs-deploy` (moved from Gitea 2026-12-24; the Gitea copy is archived), structured as Kustomize overlays (base + prod/test)
+  fine-grained tokens). Future apps default to ghcr.io.
+- K8s manifests stored in the Forgejo repo `eve-tracking-jobs-deploy` (Gitea, its earlier home and image registry, was retired 2026-12-30), structured as Kustomize overlays (base + prod/test)
 - ArgoCD Application CRDs point to the in-cluster `forgejo-http` service URL; ArgoCD and the Image Updater write-back authenticate as the restricted Forgejo bot `argocd-bot` (write collaborator on that repo only, token in vault `forgejo_argocd_token`, secret `forgejo-repo-creds` from playbook 07) — never the Forgejo admin
 - Image Updater v1.1 uses CRDs (not annotations) to watch registry for new digests
 - Supports `--test` flag for test environment images (`:test` tag)
 
 ## Critical Quirks
-
-### Gitea ROOT_URL Must Be Internal Service URL
-Gitea's container registry returns a `Www-Authenticate` header based on `ROOT_URL`. If set to an external hostname, pods can't resolve the token endpoint. Must be set to `http://gitea-http.gitea.svc.cluster.local:3000`.
-
-### Gitea Registry HTTPS + homielab CA in containerd
-K3s containerd pulls from `gitea.<local_domain>` over **HTTPS**, validating against the homielab internal CA cert distributed at `/etc/rancher/k3s/homielab-ca.crt` on each node. Nodes also need the registry hostname in `/etc/hosts` (kubelet runs outside cluster DNS). Both files are written by the Ansible common role at provision time, sourcing the CA from `vault.yml::homielab_ca_cert`.
-
-Pre-2026-05-04 architecture: the same registry was reached over plain HTTP via Traefik's `web` entrypoint to bypass containerd's TLS requirement. The cert-manager rollout (task #45) added a cluster-wide HTTP→HTTPS redirect, breaking that path — every `http://gitea.<local-domain>/v2/...` 301'd to HTTPS where containerd then failed verify because it didn't trust the local CA. Fixed by distributing the CA + flipping registries.yaml to `https://` + `ca_file:` (commit covers `incident.md`). On a fresh cluster with no CA in vault yet, the role falls back to the legacy HTTP-only mode; once `make ca-backup` populates vault, re-running prepare upgrades the config.
 
 ### Cloud-init /etc/hosts Overwrite
 Cloud-init regenerates `/etc/hosts` on every reboot. The common role disables this via `/etc/cloud/cloud.cfg.d/99-disable-manage-hosts.cfg`.
@@ -96,8 +87,8 @@ Cloud-init regenerates `/etc/hosts` on every reboot. The common role disables th
 ### ArgoCD Image Updater v1.1 CRD-based
 Image Updater v1.1 uses ImageUpdater CRDs, not Application annotations. Requires Kustomize or Helm source type (rejects plain "Directory" manifests). Registry credentials use `env:` format in Helm values.
 
-### Gitea Helm Rolling Update Deadlock
-Gitea uses a ReadWriteOnce PVC. Rolling updates deadlock because the new pod can't mount the volume while the old pod holds it. Fix: scale to 0, then back to 1.
+### RWO Rolling Update Deadlock (Forgejo and other single-PVC charts)
+Forgejo uses a ReadWriteOnce PVC. Rolling updates deadlock because the new pod can't mount the volume while the old pod holds it. Fix: scale to 0, then back to 1.
 
 ### unattended-upgrades Lock
 Fresh Ubuntu boots run `unattended-upgrades` which holds the dpkg lock. The common role disables this service. If apt tasks fail with lock errors, stop the service first.
@@ -138,8 +129,8 @@ A pull cut by a k3s restart/reboot leaves its extracted layers under a 24 h cont
 ### CoreDNS: Pinned to the Home Zone + Local-Domain Zone Block
 K3s ships CoreDNS as one replica spread across `topology.kubernetes.io/zone` — i.e. it happily lives on a remote x86 node, and when Site Magic dropped (2026-09-11, UCG firmware reboot) the whole home site, control plane included, lost cluster DNS for 5 min and cloudflared/authentik/argocd pods crashed. `k8s/coredns/coredns-placement-patch.yml` (2 replicas, required zone=home) is applied by playbook 03 and re-applied by `scripts/k3s-upgrade.sh`, because K3s re-deploys its packaged manifest on upgrades (`make coredns` to re-apply by hand). Separately, `k8s/ingress/coredns-custom.yml.j2` adds a `<local_domain>:53` server block forwarding to Pi-hole: the packaged `forward . /etc/resolv.conf` mixes MagicDNS with the UCG gateway, which returns NXDOMAIN for the local domain, so in-cluster `*.<local_domain>` lookups were randomly NXDOMAIN. The block re-imports the `.override` rewrites and carries its own `kubernetes` plugin so rewritten `svc.cluster.local` names still resolve.
 
-### Gitea Admin Creation Fails on Helm Upgrade
-The Gitea Helm chart's `gitea.admin.*` values trigger `gitea admin user create` in an init container. If the user already exists in the SQLite DB (from a previous install), it crashes. Fix: only pass `--set gitea.admin.*` on fresh installs, not upgrades. The playbook (05-deploy-gitea.yml) checks `helm status` first.
+### Pi-hole on K3s: One Pod per Home Node
+Pi-hole v6 (`make pihole`, playbook 47, `k8s/pihole/pihole.yml.j2`) has its own MetalLB pool and address `pihole_ip`. **Migration in progress**: CoreDNS, Tailscale split DNS and UniFi DHCP all point at it since 2026-12-29; athena's Pi-hole keeps running as rollback until ≥ 2027-01-05. It is a DaemonSet on every home-zone node because `externalTrafficPolicy: Local` (real client IPs) drops queries that enter a node without a pod, and tailnet clients enter through the subnet routers = the servers. A subnet router outside the home zone would need a pod too. All settings are `FTLCONF_*` env in the template; web UI changes are lost on restart, and history/logs live in RAM. New non-Traefik host under `<local_domain>` = add an `address=` entry there (and on athena until the move is done).
 
 ### Internal CA via cert-manager
 All `*.<local-domain>` Ingresses use HTTPS (websecure entrypoint) with leaf certs minted by cert-manager from a self-signed in-cluster root CA (`homielab-internal` ClusterIssuer — name configurable). The chain lives in `k8s/cert-manager/cluster-issuer.yml`: `selfsigned-bootstrap` → `homielab-ca` Certificate (10-year ECDSA root) → `homielab-internal` CA ClusterIssuer. Cluster-wide HTTP→HTTPS redirect via `k8s/traefik/helm-chart-config.yml` (K3s HelmChartConfig in kube-system). Each Ingress in `k8s/ingress/local-ingress.yml.j2` carries `cert-manager.io/cluster-issuer: homielab-internal` + `tls:` block; ingress-shim mints per-host secrets (`<name>-local-tls`) automatically. **Clients must trust the root once** — `make trust-ca-export` writes `/tmp/homielab-ca.crt`; per-device steps in `docs/internal-ca-trust.md` (Mac, Windows, iPad/iOS, Firefox). Cluster nuke regenerates a new CA → re-trust everywhere.
@@ -231,14 +222,13 @@ All IPs are configured in `ansible/inventory/hosts.yml` and `group_vars/all/main
 
 ## Service Credentials
 
-Gitea and ArgoCD credentials are defined in `group_vars/all/vault.yml` (Ansible Vault encrypted, gitignored) and auto-created on deploy:
-- **Gitea:** Admin account created via `--set gitea.admin.*` on fresh install (playbook 05). Skipped on upgrades (user already exists in SQLite DB).
+ArgoCD and Forgejo credentials are defined in `group_vars/all/vault.yml` (Ansible Vault encrypted, gitignored) and auto-created on deploy:
 - **ArgoCD:** Fixed admin password via bcrypt hash in `--set configs.secret.argocdServerAdminPassword`. Forgejo repo secret (bot token) auto-created.
 - **Grafana:** admin / admin (hardcoded in values file, change after first login)
 - **Open WebUI:** First signup becomes admin. Disable signup after: `kubectl set env deployment/open-webui -n open-webui ENABLE_SIGNUP=false`
 - **Wazuh:** Credentials shown during install (stored on Wazuh VM)
 
-Template: `group_vars/all/vault.yml.example` has placeholder values for `gitea_admin_user`, `gitea_admin_password`, `gitea_admin_email`, `argocd_admin_password`.
+Template: `group_vars/all/vault.yml.example` has placeholder values.
 
 ## Operational references
 

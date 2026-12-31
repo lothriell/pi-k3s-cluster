@@ -276,4 +276,4 @@ Before moving on, confirm:
 
 ## Next step
 
-[08 - Deploy Gitea: Your Self-Hosted Git Service](08-deploy-gitea.md)
+[09 - Cloudflare Tunnel: Access Your Services From Anywhere](09-cloudflare-tunnel.md)

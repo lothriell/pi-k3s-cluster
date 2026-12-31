@@ -12,6 +12,9 @@
 #   * Arch/CachyOS/Omarchy: sync a throw-away copy of the sync DBs (`pacman -Sy --dbpath <tmp>`) so the
 #     real DB is never touched (no partial-upgrade risk), then `pacman -Qu` against it. Omarchy hosts
 #     report against their pinned stable mirror, which is what `omarchy update` would install.
+#     The temp dir must be 755: pacman downloads as user alpm (DownloadUser). With mktemp's 700 the
+#     sync failed silently and every Arch host showed 0 updates (fixed 2026-12-29). A failed sync
+#     now shows as "probe failed".
 #   * Reboot needed: /var/run/reboot-required, OR the newest installed kernel ≠ the running one
 #     (Raspberry Pi OS and Arch never set the flag for kernels).
 # Hosts that are offline (desktops, laptops) show as unreachable — expected, not an error.
@@ -37,8 +40,8 @@ if command -v apt-get >/dev/null 2>&1; then
   [ -n "$newest" ] && [ "$newest" != "$(uname -r)" ] && rb="yes(kernel $newest)"
   echo "UPD apt $up $sec ${age}h $ph $rb"
 elif command -v pacman >/dev/null 2>&1; then
-  D=$(mktemp -d); ln -s /var/lib/pacman/local "$D/local"
-  pacman -Sy --dbpath "$D" --logfile /dev/null >/dev/null 2>&1
+  D=$(mktemp -d); chmod 755 "$D"; ln -s /var/lib/pacman/local "$D/local"
+  pacman -Sy --dbpath "$D" --logfile /dev/null >/dev/null 2>&1 || { rm -rf "$D"; exit 1; }
   up=$(pacman -Qu --dbpath "$D" 2>/dev/null | wc -l); rm -rf "$D"
   rb=no; [ -d "/usr/lib/modules/$(uname -r)" ] || rb="yes(kernel)"
   echo "UPD pacman $up - 0h 0 $rb"
@@ -68,7 +71,7 @@ for line in os.environ["OUT"].splitlines():
     if rb != "no": bits.append("REBOOT " + rb[3:].strip("()") if rb.startswith("yes(") else "REBOOT")
     stale = pm == "apt" and int(age[:-1]) > 48
     todo.append(f"  {host:16} {' · '.join(bits)}" + (f"  [apt lists {age} old]" if stale else ""))
-for t in sorted(todo): print(t)
+for t in sorted(set(todo)): print(t)
 if ok: print(f"  up to date ({len(ok)}): {' '.join(sorted(ok))}")
 if down: print(f"  unreachable ({len(down)}): {' '.join(sorted(down))}")
 if not (ok or todo or down): print("  (ansible returned nothing)")

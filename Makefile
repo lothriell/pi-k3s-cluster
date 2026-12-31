@@ -59,7 +59,7 @@ help: ## Show all available targets with descriptions
 	@echo ""
 
 .PHONY: all
-all: prepare k3s cert-manager post-install metallb tailscale longhorn backup restore-volumes monitoring gitea forgejo argocd cloudflare trivy-operator headlamp network-policies pihole-monitor backup-relabel ## Full cluster build (prepare -> ... -> pihole-monitor -> backup-relabel)
+all: prepare k3s cert-manager post-install metallb pihole tailscale longhorn backup restore-volumes monitoring forgejo argocd cloudflare trivy-operator headlamp network-policies pihole-monitor backup-relabel ## Full cluster build (prepare -> ... -> pihole-monitor -> backup-relabel)
 
 # =============================================================================
 # Provisioning Stages
@@ -76,6 +76,10 @@ bootstrap: ## Create 'ansible' service account on all Linux cluster nodes (run o
 .PHONY: bootstrap-macos
 bootstrap-macos: ## Create 'ansible' service account on macOS hosts (macmini, etc.) — run once
 	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/00-bootstrap-macos-user.yml --ask-become-pass
+
+.PHONY: mac-bundle
+mac-bundle: ## Setup bundle for a new personal Mac, built from this Mac's config — HOST=<name>
+	@scripts/mac-bootstrap/make-bundle.sh "$(HOST)"
 
 .PHONY: bootstrap-manual-node
 bootstrap-manual-node: ## Create 'ansible' service account on a standalone Ubuntu node (Wazuh etc.) — pass HOSTS=security_stack
@@ -98,6 +102,10 @@ desktop-onboard: ## Step 2 for a new Linux desktop: shell, CA trust, Wazuh agent
 .PHONY: harden-server-ssh
 harden-server-ssh: ## sshd key-only baseline (role ssh-hardening) on every non-desktop Linux host — optional HOST=<name>
 	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/32-harden-server-ssh.yml $(if $(HOST),--limit $(HOST),)
+
+.PHONY: harden-macos-ssh
+harden-macos-ssh: ## sshd key-only baseline (role ssh-hardening) on the Macs, one at a time, undoes itself if a check fails — optional HOST=<name>
+	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/48-harden-macos-ssh.yml $(if $(HOST),--limit $(HOST),)
 
 .PHONY: amp-update
 amp-update: ## CubeCoders AMP update on the game servers — controller first, then targets (playbook 33) — optional HOST=<name>
@@ -214,10 +222,6 @@ ca-backup: ## Capture the live homielab CA cert+key into vault.yml so a rebuild 
 .PHONY: monitoring
 monitoring: ## Deploy monitoring stack (Prometheus, Grafana, etc.)
 	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/04-deploy-monitoring.yml
-
-.PHONY: gitea
-gitea: ## Deploy Gitea git server
-	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/05-deploy-gitea.yml
 
 .PHONY: forgejo
 forgejo: ## Deploy Forgejo git server (personal repos, Windows sync)
@@ -340,6 +344,10 @@ zap-dast: ## Deploy weekly OWASP ZAP baseline DAST of the public eve URL → Def
 
 zap-dast-run: ## Same as zap-dast, then run one scan immediately and wait for the Dojo import
 	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/21-deploy-defectdojo.yml --tags zap-dast -e run_now=true
+
+.PHONY: pihole
+pihole: ## Pi-hole LAN DNS on K3s (one pod per home node, own address pihole_ip; needs vault pihole_admin_password; playbook 47)
+	$(ANSIBLE_PLAYBOOK) $(ANSIBLE_DIR)/47-deploy-pihole.yml
 
 .PHONY: network-policies
 network-policies: ## Apply all namespace NetworkPolicies (requires target namespaces to exist)

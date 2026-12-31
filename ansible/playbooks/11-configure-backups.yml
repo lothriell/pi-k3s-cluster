@@ -11,7 +11,6 @@
 # Critical volumes (labelled with recurring-job-group.longhorn.io/critical):
 #   - eve-tracker/eve-tracker-data
 #   - eve-tracker-test/eve-tracker-data
-#   - gitea/gitea-shared-storage
 #   - forgejo/gitea-shared-storage          (chart is a Gitea fork; PVC name retained)
 #   - monitoring/grafana
 #   - open-webui/open-webui-data
@@ -169,7 +168,6 @@
     critical_pvcs:
       - { namespace: eve-tracker, name: eve-tracker-data, snap: false }
       - { namespace: eve-tracker-test, name: eve-tracker-data, snap: false }
-      - { namespace: gitea, name: gitea-shared-storage }
       - { namespace: forgejo, name: gitea-shared-storage }
       - { namespace: monitoring, name: grafana }
       # Loki log store (added 2026-08-17): the 14 days of logs leading up to a

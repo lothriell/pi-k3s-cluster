@@ -11,6 +11,10 @@
 # masquerade and restarts wazuh-agent (no-op when ID=arch already).
 # Servers on CachyOS get the same treatment from roles/common-arch.
 #
+# 2026-12-29: on CachyOS a distro hook (cachyos-hooks) resets the ID on some
+# updates. Harmless: Wazuh 4.14.12 scans ID=cachyos too, and on every
+# Arch-family host it only reports PyPI packages, no pacman ones.
+#
 # Usage: ansible-playbook ansible/playbooks/26-desktop-wazuh-os-release.yml --limit <host>
 #        (part of: make desktop-onboard HOST=<host>)
 

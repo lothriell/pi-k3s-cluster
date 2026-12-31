@@ -100,7 +100,35 @@ alloy:
 
       loki.source.kubernetes "pods" {
         targets    = discovery.relabel.pod_logs.output
+        forward_to = [loki.process.pihole.receiver]
+      }
+
+      // Pi-hole query log (dns-log sidecar): same labels as athena's Promtail, so the
+      // {job="pihole"} queries cover both. domain/target are structured metadata, never
+      // labels (cardinality, 2026-05-06). Everything else passes through untouched.
+      loki.process "pihole" {
         forward_to = [loki.write.default.receiver]
+
+        stage.match {
+          selector = "{job=\"pihole/dns-log\"}"
+
+          stage.regex {
+            expression = "dnsmasq\\[\\d+\\]: (?P<action>query|forwarded|reply|cached|blocked|config)\\[?(?P<qtype>\\w+)?\\]?\\s+(?P<domain>\\S+)\\s+(?:from|to|is)\\s+(?P<target>\\S+)"
+          }
+          stage.static_labels {
+            values = { job = "pihole", host = "k3s" }
+          }
+          stage.structured_metadata {
+            values = { target = "", domain = "" }
+          }
+          stage.labels {
+            values = { action = "", qtype = "" }
+          }
+          // one stream set per node is enough; the pod name changes on every restart
+          stage.label_drop {
+            values = ["pod", "container", "namespace", "app", "filename", "instance"]
+          }
+        }
       }
 
       // -------- node systemd journal --------

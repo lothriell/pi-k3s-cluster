@@ -1,0 +1,215 @@
+# =============================================================================
+# Pi-hole -- LAN DNS with its own LoadBalancer address (2026-12-29)
+# =============================================================================
+# Apply with: make pihole (playbook 47; renders this template + the admin Secret).
+#
+# All settings come from env (FTLCONF_*), so the pods are identical and disposable:
+# query history and logs are per pod and lost with it, on purpose (DNS must not wait
+# for a Longhorn volume). They live in RAM, so etcd's eMMC gets no extra writes.
+# Changes made in the web UI do not survive a restart: change them here.
+#
+# externalTrafficPolicy Local keeps the real client IPs, but a node without a pod
+# DROPS DNS that enters there. Tailnet clients enter through the subnet routers, the
+# three servers (tested 2026-12-29: the Air timed out with pods on other nodes), so
+# this is a DaemonSet on every home node (user decision), which includes them. A subnet
+# router outside the home zone would need a pod too.
+# Blocking is OFF, as it was on athena.
+# =============================================================================
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pihole
+---
+# Own pool so no other Service can take the DNS address.
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: dns-pool
+  namespace: metallb-system
+spec:
+  autoAssign: false
+  addresses:
+    - {{ pihole_ip }}/32
+---
+apiVersion: metallb.io/v1beta1
+kind: L2Advertisement
+metadata:
+  name: dns-l2
+  namespace: metallb-system
+spec:
+  ipAddressPools:
+    - dns-pool
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: pihole
+  namespace: pihole
+spec:
+  updateStrategy:
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app: pihole }
+  template:
+    metadata:
+      labels: { app: pihole }
+      annotations:
+        checksum/alerts: "{{ pihole_alerts_checksum }}"
+    spec:
+      terminationGracePeriodSeconds: 20   # 12 s preStop + FTL shutdown; the sidecars ignore TERM
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      # Never through CoreDNS: it forwards the local domain back here.
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: [8.8.8.8, 1.1.1.1]
+      priorityClassName: system-cluster-critical
+      nodeSelector:
+        topology.kubernetes.io/zone: home
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: pihole
+          image: docker.io/pihole/pihole:2026.12.0
+          ports:
+            - { name: dns-udp, containerPort: 53, protocol: UDP }
+            - { name: dns-tcp, containerPort: 53, protocol: TCP }
+            - { name: http, containerPort: 80 }
+          env:
+            - { name: TZ, value: "{{ timezone }}" }
+            - name: FTLCONF_webserver_api_password
+              valueFrom:
+                secretKeyRef: { name: pihole-admin, key: password }
+            - { name: FTLCONF_webserver_port, value: "80" }
+            - { name: FTLCONF_webserver_domain, value: "pihole.{{ local_domain }}" }
+            - { name: FTLCONF_dns_upstreams, value: "8.8.8.8;8.8.4.4" }
+            - { name: FTLCONF_dns_listeningMode, value: "ALL" }
+            - { name: FTLCONF_dns_blocking_active, value: "false" }
+            - { name: FTLCONF_database_maxDBdays, value: "7" }
+            - { name: FTLCONF_ntp_ipv4_active, value: "false" }
+            - { name: FTLCONF_ntp_ipv6_active, value: "false" }
+            - { name: FTLCONF_ntp_sync_active, value: "false" }
+            # Wildcard to Traefik; the longer names win (hosts that are not behind it).
+            - name: FTLCONF_misc_dnsmasq_lines
+              value: >-
+                address=/{{ local_domain }}/{{ metallb_ip_range.split('-')[0] }};address=/wazuh.{{ local_domain }}/{{ wazuh_manager_ip }};address=/rpizerow.{{ local_domain }}/{{ display_rpizerow_ip }};address=/zero.{{ local_domain }}/{{ display_rpizerow_ip }}
+          # Keep answering while MetalLB moves the address to another server (~6 s lost without it).
+          lifecycle:
+            preStop:
+              sleep: { seconds: 12 }
+          startupProbe:
+            exec: { command: [dig, +short, +norecurse, +retry=0, +time=2, "@127.0.0.1", pi.hole] }
+            periodSeconds: 3
+            timeoutSeconds: 5
+            failureThreshold: 40
+          readinessProbe:
+            exec: { command: [dig, +short, +norecurse, +retry=0, +time=2, "@127.0.0.1", pi.hole] }
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            exec: { command: [dig, +short, +norecurse, +retry=0, +time=2, "@127.0.0.1", pi.hole] }
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 4
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            # The image starts as root, sets file capabilities on pihole-FTL and drops to `pihole`
+            # (SETFCAP + no no_new_privs). No NET_ADMIN: that is only for DHCP.
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, NET_BIND_SERVICE, SETFCAP, SETGID, SETPCAP, SETUID]
+          volumeMounts:
+            - { name: data, mountPath: /etc/pihole }
+            - { name: logs, mountPath: /var/log/pihole }
+        # Query log -> stdout -> Alloy -> Loki as {job="pihole"} (values-alloy.yml).
+        # Probe lookups (127.0.0.1 / pi.hole) are left out.
+        - name: dns-log
+          image: docker.io/pihole/pihole:2026.12.0
+          command: [/bin/sh, -c]
+          args: ["exec tail -n 0 -F /var/log/pihole/pihole.log 2>/dev/null | grep --line-buffered -vE ' from (127\\.0\\.0\\.1|::1)$| pi\\.hole is '"]
+          resources:
+            requests: { cpu: 5m, memory: 8Mi }
+            limits: { memory: 48Mi }
+          securityContext: &readlog
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL], add: [DAC_READ_SEARCH] }
+          volumeMounts:
+            - { name: logs, mountPath: /var/log/pihole, readOnly: true }
+        # Phone alerts for watched domains: the script from roles/pihole-monitor, rules in
+        # secrets/pihole-alert-rules.conf (edit there, then `make pihole`).
+        - name: dns-alerts
+          image: docker.io/library/python:3.14.11-alpine
+          command: [python3, -u, /app/monitor.py]
+          resources:
+            requests: { cpu: 5m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          securityContext: *readlog
+          volumeMounts:
+            - { name: logs, mountPath: /var/log/pihole, readOnly: true }
+            - { name: alerts, mountPath: /app, readOnly: true }
+      volumes:
+        - name: alerts
+          secret: { secretName: pihole-alerts }
+        - name: data
+          emptyDir: { medium: Memory, sizeLimit: 192Mi }
+        - name: logs
+          emptyDir: { medium: Memory, sizeLimit: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pihole-dns
+  namespace: pihole
+  annotations:
+    metallb.io/loadBalancerIPs: "{{ pihole_ip }}"
+    metallb.io/address-pool: dns-pool
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector: { app: pihole }
+  ports:
+    - { name: dns-udp, port: 53, targetPort: dns-udp, protocol: UDP }
+    - { name: dns-tcp, port: 53, targetPort: dns-tcp, protocol: TCP }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pihole-web
+  namespace: pihole
+  annotations:
+    # Web sessions live in one pod
+    traefik.ingress.kubernetes.io/service.sticky.cookie: "true"
+spec:
+  selector: { app: pihole }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: pihole-local
+  namespace: pihole
+  annotations:
+    cert-manager.io/cluster-issuer: homielab-internal
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: ["pihole.{{ local_domain }}"]
+      secretName: pihole-local-tls
+  rules:
+    - host: "pihole.{{ local_domain }}"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: pihole-web
+                port: { number: 80 }

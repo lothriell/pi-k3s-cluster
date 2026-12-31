@@ -9,7 +9,7 @@ Backups live in Cloudflare R2 bucket `k8sbkp/longhorn/` — `critical-backup` Lo
 The `make all` chain is now:
 
 ```
-prepare → k3s → post-install → metallb → tailscale → longhorn → backup → restore-volumes → monitoring → gitea → forgejo → argocd
+prepare → k3s → post-install → metallb → tailscale → longhorn → backup → restore-volumes → monitoring → forgejo → argocd
 ```
 
 `make restore-volumes` runs playbook `12-restore-volumes.yml` which:
@@ -24,7 +24,7 @@ prepare → k3s → post-install → metallb → tailscale → longhorn → back
 8. Creates the `PersistentVolumeClaim` with matching namespace + name, `spec.volumeName` = the PV, `storageClassName: longhorn`. `claimRef` + `volumeName` make the binding deterministic.
 9. Waits up to 10 min for each PVC to reach `status.phase == "Bound"`.
 
-Helm installs of Grafana and Gitea now use `--take-ownership` so that when the rendered chart produces a PVC with the same name as the pre-created one, Helm adopts it into release state instead of erroring with "resource already exists".
+Helm installs of Grafana and Forgejo now use `--take-ownership` so that when the rendered chart produces a PVC with the same name as the pre-created one, Helm adopts it into release state instead of erroring with "resource already exists".
 
 **Restore list is parameterized in the playbook header** — edit `restore_targets:` to add/remove volumes:
 

@@ -21,14 +21,6 @@ metadata:
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: gitea
-  labels:
-    name: gitea
-    # Purpose: Gitea self-hosted Git service
----
-apiVersion: v1
-kind: Namespace
-metadata:
   name: cert-manager
   labels:
     name: cert-manager

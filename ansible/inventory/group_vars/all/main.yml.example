@@ -36,6 +36,8 @@ k3s_server_url: "{{ k3s_api_url }}"
 
 # MetalLB IP range for LoadBalancer services
 metallb_ip_range: "10.0.0.100-10.0.0.110"
+# Pi-hole on K3s: LAN DNS address, own MetalLB pool (outside the range above and any DHCP range)
+pihole_ip: "10.0.0.53"
 
 # Tailscale (auth key lives in vault.yml)
 tailscale_subnet_routes: "10.0.0.0/24"
@@ -76,6 +78,7 @@ tailscale_hel: 100.x.x.x
 desktop_ssh_allowed_cidrs: ["192.168.0.0/16", "100.64.0.0/10", "fd7a:115c:a1e0::/48"]   # home LAN + tailnet (v4/v6)
 tailscale_macmini: 100.x.x.x
 tailscale_nemesis: 100.x.x.x   # MacBook Air (usually also the controller)
+tailscale_njord: 100.x.x.x     # MacBook Pro M6
 tailscale_odin: 100.x.x.x
 lan_odin: 10.x.x.x       # odin (Mac Studio, home LAN)
 tailscale_wazuh_server: 100.x.x.x

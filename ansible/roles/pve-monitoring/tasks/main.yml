@@ -11,6 +11,30 @@
     update_cache: true
     cache_valid_time: 3600
 
+# The collectors package pulls in ipmitool -> openipmi, whose init script fails on every boot
+# without a BMC (pve-1 is a workstation board). Same fix as in roles/host-monitoring.
+- name: Look for an IPMI device
+  ansible.builtin.find:
+    paths: /dev
+    patterns: "ipmi*"
+    file_type: any
+  register: pve_ipmi_dev
+  tags: [openipmi]
+
+- name: Disable openipmi on hosts without IPMI hardware
+  ansible.builtin.systemd:
+    name: openipmi
+    enabled: false
+  when: pve_ipmi_dev.matched == 0
+  tags: [openipmi]
+
+- name: Clear a failed openipmi unit state
+  ansible.builtin.command: systemctl reset-failed openipmi.service
+  when: pve_ipmi_dev.matched == 0
+  changed_when: false
+  failed_when: false
+  tags: [openipmi]
+
 - name: Enable node-exporter
   ansible.builtin.systemd:
     name: prometheus-node-exporter

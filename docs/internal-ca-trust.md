@@ -150,7 +150,7 @@ identify websites"** → OK.
 
 ```bash
 kubectl get certificate -A
-kubectl get secret -A | grep -E '(grafana|prometheus|alertmanager|gitea|forgejo|argocd|headlamp|longhorn|open-webui|vaultwarden|authentik|ollama)-local-tls'
+kubectl get secret -A | grep -E '(grafana|prometheus|alertmanager|forgejo|argocd|headlamp|longhorn|open-webui|vaultwarden|authentik|ollama)-local-tls'
 ```
 
 Each Ingress in `k8s/ingress/local-ingress.yml.j2` triggers a

@@ -39,3 +39,23 @@
       loop: "{{ control_pubkeys }}"
       loop_control:
         label: "{{ item.split(' ')[2] | default(item[:30]) }}"
+
+# Both Macs share the personal id_ed25519, so Ansible on the macmini uses its own key
+# and sshd logs show which Mac ran a job. The env var beats ansible.cfg's
+# private_key_file. zsh = interactive/ssh, bash = `make on-macmini` jobs.
+# The private key ~/.ssh/id_ed25519_ansible is placed by hand.
+- name: Make Ansible on the macmini use its own key
+  hosts: macmini
+  gather_facts: false
+  ignore_unreachable: true
+  tasks:
+    - name: Export ANSIBLE_PRIVATE_KEY_FILE for {{ personal_user }}
+      ansible.builtin.lineinfile:
+        path: "/Users/{{ personal_user }}/{{ item }}"
+        line: export ANSIBLE_PRIVATE_KEY_FILE="$HOME/.ssh/id_ed25519_ansible"
+        regexp: '^export ANSIBLE_PRIVATE_KEY_FILE='
+        create: true
+        owner: "{{ personal_user }}"
+        group: staff
+        mode: "0644"
+      loop: [.zshenv, .bash_profile]

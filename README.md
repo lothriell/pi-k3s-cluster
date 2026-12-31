@@ -38,7 +38,7 @@ A 7-node K3s cluster spanning Raspberry Pi CM5s, x86 Proxmox VMs, and a bare-met
 ### GitOps + supply chain
 | Layer | Tool | Notes |
 |-------|------|-------|
-| Self-hosted git | Forgejo | Personal repos + the deploy repo ArgoCD pulls from. Gitea still runs but is unused and being retired |
+| Self-hosted git | Forgejo | Personal repos + the deploy repo ArgoCD pulls from. |
 | Container registry | ghcr.io | Outside the cluster, so images survive a rebuild |
 | GitOps controller | ArgoCD | CRD-based applications |
 | Image promotion | Argo CD Image Updater v1.1 | CRD-based, digest strategy, 2-min poll |
@@ -105,7 +105,7 @@ make k3s              # Install K3s HA control plane + agents
 make monitoring       # Prometheus + Grafana + Loki + Alloy + smartctl-exporter + alertmanager-ntfy
 make longhorn         # Distributed storage with x86-pinned class
 make backup           # Configure Longhorn → R2 + etcd snapshots
-make gitea forgejo    # Self-hosted git stack
+make forgejo          # Self-hosted git
 make argocd           # GitOps controller + Image Updater
 make cert-manager     # Internal CA + cluster-wide HTTPS redirect
 make authentik        # OIDC provider (manual wave-1 client provisioning)
@@ -144,7 +144,7 @@ make upgrade-packages # Fleet-wide OS package upgrade with rolling reboots
 │   ├── longhorn/             # Helm values + RecurringJob CRs
 │   ├── cert-manager/         # ClusterIssuer chain
 │   ├── argocd/               # Argo CD + Image Updater
-│   ├── gitea/  forgejo/      # Git stack
+│   ├── forgejo/              # Self-hosted git
 │   ├── authentik/            # OIDC provider
 │   ├── headlamp/  vaultwarden/  open-webui/  etc.
 │   └── network-policies/     # Per-namespace NetworkPolicies

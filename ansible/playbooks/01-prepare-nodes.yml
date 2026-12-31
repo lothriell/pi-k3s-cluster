@@ -4,7 +4,7 @@
 #   - Debian/Ubuntu (Pi + x86 VMs)  → roles/common
 #   - Archlinux     (minisforum-c)  → roles/common-arch
 # Both variants do the same job: OS updates, packages, kernel modules, sysctl,
-# swap removal, /etc/hosts Gitea entry, K3s containerd registry+CA, prune timer.
+# swap removal, /etc/hosts service names, prune timer.
 #
 # Usage: ansible-playbook playbooks/01-prepare-nodes.yml
 

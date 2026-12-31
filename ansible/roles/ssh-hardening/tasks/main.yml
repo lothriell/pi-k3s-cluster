@@ -7,7 +7,7 @@
     path: /etc/ssh/sshd_config.d
     state: directory
     owner: root
-    group: root
+    group: "{{ ssh_hardening_file_group }}"
     mode: "0755"
   become: true
   tags: [ssh]
@@ -22,7 +22,7 @@
       KbdInteractiveAuthentication no
       PubkeyAuthentication yes
     owner: root
-    group: root
+    group: "{{ ssh_hardening_file_group }}"
     mode: "0644"
   become: true
   notify: Reload sshd

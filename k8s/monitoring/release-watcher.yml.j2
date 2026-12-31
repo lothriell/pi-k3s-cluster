@@ -81,7 +81,6 @@ data:
     argocd-image-updater https://argoproj.github.io/argo-helm argocd-image-updater
     authentik https://charts.goauthentik.io authentik
     cert-manager https://charts.jetstack.io cert-manager
-    gitea https://dl.gitea.com/charts/ gitea
     headlamp https://kubernetes-sigs.github.io/headlamp/ headlamp
     longhorn https://charts.longhorn.io longhorn
     metallb https://metallb.github.io/metallb metallb
@@ -98,6 +97,7 @@ data:
     open-webui deployment open-webui open-webui open-webui/open-webui
     open-webui deployment mcp-grafana mcp-grafana grafana/mcp-grafana
     kube-system daemonset kube-vip-ds kube-vip kube-vip/kube-vip
+    pihole daemonset pihole pihole pi-hole/docker-pi-hole
     monitoring deployment alertmanager-ntfy alertmanager-ntfy alexbakker/alertmanager-ntfy
     monitoring statefulset loki loki grafana/loki
     monitoring daemonset smartctl-exporter-prometheus-smartctl-exporter-0 main prometheus-community/smartctl_exporter

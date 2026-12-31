@@ -20,7 +20,7 @@ tailscale_monitor_peers:
   - k3s-x86-1
   - k3s-x86-2
   - minisforum-c
-  - macminis
+  - macmini
   - wazuh-server
   - artemis
   - lab            # pve-1, the Proxmox host (tailnet HostName 'lab') — #87.1

@@ -141,34 +141,6 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: gitea-local
-  namespace: gitea
-  annotations:
-    cert-manager.io/cluster-issuer: homielab-internal
-    traefik.ingress.kubernetes.io/router.entrypoints: websecure
-    traefik.ingress.kubernetes.io/router.tls: "true"
-spec:
-  ingressClassName: traefik
-  tls:
-    - hosts:
-        - gitea.{{ local_domain }}
-      secretName: gitea-local-tls
-  rules:
-    - host: gitea.{{ local_domain }}
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: gitea-http
-                port:
-                  number: 3000
-
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
   name: forgejo-local
   namespace: forgejo
   annotations:

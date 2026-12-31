@@ -1,0 +1,71 @@
+---
+# =============================================================================
+# Playbook 48: sshd key-only baseline on the Macs (user decision 2026-12-30)
+# =============================================================================
+# Same drop-in as the Linux hosts (role ssh-hardening). 10-hardening.conf sorts
+# before Apple's 100-macos.conf and sshd uses the first value it reads. launchd
+# starts sshd per connection, so new logins get the new config without a reload.
+# FileVault unlock over SSH after a reboot still takes a password: macOS reads
+# no sshd config until the disk is unlocked (man apple_ssh_and_filevault).
+#
+# One Mac at a time; a failed check removes the drop-in again and stops the run.
+#
+# Usage:  make harden-macos-ssh             (all)
+#         make harden-macos-ssh HOST=<h>    (one host)
+# =============================================================================
+
+- name: sshd key-only baseline (macOS)
+  hosts: macos_nodes
+  serial: 1
+  any_errors_fatal: true
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read both accounts' authorized_keys
+      ansible.builtin.slurp:
+        src: "/Users/{{ item }}/.ssh/authorized_keys"
+      loop: ["{{ personal_user }}", ansible]
+      register: mac_keys
+
+    - name: Personal key must be authorized for both accounts first
+      ansible.builtin.assert:
+        that: ssh_pubkey.split(' ')[1] in (item.content | b64decode)
+        fail_msg: "{{ item.item }} has no personal key; key-only sshd would lock it out"
+      loop: "{{ mac_keys.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Harden and verify
+      block:
+        - name: Key-only drop-in
+          ansible.builtin.include_role:
+            name: ../roles/ssh-hardening
+          vars:
+            ssh_hardening_file_group: wheel
+
+        # BatchMode + no key: the server's refusal lists the methods it still offers.
+        - name: Ask sshd which login methods it offers
+          ansible.builtin.command: >-
+            ssh -F /dev/null -o BatchMode=yes -o PreferredAuthentications=none -o ConnectTimeout=10
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+            {{ personal_user }}@{{ ansible_host }}
+          delegate_to: localhost
+          become: false
+          register: mac_offer
+          changed_when: false
+          failed_when: "'(publickey)' not in mac_offer.stderr"
+
+        - name: Drop the open connection
+          ansible.builtin.meta: reset_connection
+
+        - name: Log in again with the key
+          ansible.builtin.ping:
+      rescue:
+        - name: Undo, remove the drop-in
+          ansible.builtin.file:
+            path: "{{ ssh_hardening_dropin | default('/etc/ssh/sshd_config.d/10-hardening.conf') }}"
+            state: absent
+
+        - name: Stop here
+          ansible.builtin.fail:
+            msg: "{{ inventory_hostname }}: check failed, change undone"

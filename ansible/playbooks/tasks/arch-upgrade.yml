@@ -51,12 +51,18 @@
         # session if there is one; no session → leave it unset (nobody sees it).
         # Remove once a fix for #21721 ships in the omarchy package.
         wl=$(ls /run/user/$uid 2>/dev/null | grep -E '^wayland-[0-9]+$' | head -n1)
-        exec setsid -w sudo -u {{ personal_user }} -H env XDG_RUNTIME_DIR=/run/user/$uid \
+        before=$(pacman -Q | sha256sum)
+        setsid -w sudo -u {{ personal_user }} -H env XDG_RUNTIME_DIR=/run/user/$uid \
           DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus OMARCHY_UPDATE_LOGGED=1 \
           ${wl:+WAYLAND_DISPLAY=$wl} \
           bash -lc 'cd ~ && omarchy update -y' </dev/null
+        rc=$?
+        # Compare packages, not output: a late step prints "there is nothing to do" even
+        # after a real upgrade, so freyr was not rebooted (2026-12-29).
+        [ "$before" = "$(pacman -Q | sha256sum)" ] || echo PKGS_CHANGED
+        exit $rc
       register: omarchy_update
-      changed_when: "'there is nothing to do' not in omarchy_update.stdout"
+      changed_when: "'PKGS_CHANGED' in omarchy_update.stdout"
   always:
     - name: Remove the temporary sudo drop-in
       ansible.builtin.file:

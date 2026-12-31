@@ -763,13 +763,13 @@
       when: tsd_install is changed
       failed_when: tsd_now.stdout != tsd_versions.stdout.split()[0]
 
-- name: Phase 6 — Assert registry DNS resolves on all K3s nodes
+- name: Phase 6 — Assert the /etc/hosts service names survive on all K3s nodes
   hosts: k3s_cluster
   gather_facts: false
   tasks:
-    - name: Resolve Gitea registry hostname (catches cloud-init /etc/hosts wipes)
+    - name: Resolve cluster service hostname (catches cloud-init /etc/hosts wipes)
       ansible.builtin.command: >
-        getent hosts {{ gitea_registry_host | default('gitea.' + (local_domain | default('homielab.local'))) }}
+        getent hosts defectdojo.{{ local_domain | default('homielab.local') }}
       changed_when: false
 
 # Phase 7 — Proxmox host userspace patching. Kernel updates are staged only;

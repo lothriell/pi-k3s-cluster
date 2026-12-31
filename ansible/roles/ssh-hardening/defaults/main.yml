@@ -14,3 +14,6 @@ ssh_hardening_dropin: /etc/ssh/sshd_config.d/10-hardening.conf
 # Hand-applied predecessors, superseded by the drop-in above.
 ssh_hardening_superseded:
   - /etc/ssh/sshd_config.d/99-hardening.conf
+
+# Group owning the drop-in; macOS has no `root` group (playbook 48 passes wheel).
+ssh_hardening_file_group: root

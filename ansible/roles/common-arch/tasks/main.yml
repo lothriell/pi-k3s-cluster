@@ -1,7 +1,7 @@
 ---
 # common-arch: Archlinux equivalent of `common` for K3s nodes.
 # Mirrors the Debian role's intent — package install, kernel tuning, swap off,
-# Gitea registry trust, K3s containerd config, weekly image-prune timer.
+# cluster service hostnames, weekly image-prune timer.
 # Skips Debian/Pi-only bits: unattended-upgrades, cloud-init /etc/hosts override,
 # Pi chrony pool override, Pi user-data file. Arch boxes have hardware RTCs.
 
@@ -288,7 +288,7 @@
   changed_when: false
   tags: [kernel]
 
-# --- Gitea registry trust ---------------------------------------------------
+# --- Cluster service hostnames ----------------------------------------------
 - name: Add cluster service hosts to /etc/hosts (MetalLB Traefik IP)
   ansible.builtin.lineinfile:
     path: /etc/hosts
@@ -296,51 +296,6 @@
     state: present
   loop: "{{ cluster_service_hosts }}"
   tags: [system, registry]
-
-- name: Create K3s config directory for agents
-  ansible.builtin.file:
-    path: /etc/rancher/k3s
-    state: directory
-    mode: "0755"
-  tags: [registry]
-
-- name: Resolve effective Gitea registry host
-  ansible.builtin.set_fact:
-    _gitea_registry_host: "{{ gitea_registry_host | default('gitea.' + (local_domain | default('homielab.local'))) }}"
-  tags: [registry]
-
-- name: Drop homielab internal CA for containerd
-  ansible.builtin.copy:
-    dest: /etc/rancher/k3s/homielab-ca.crt
-    content: "{{ homielab_ca_cert }}"
-    owner: root
-    group: root
-    mode: "0644"
-  when: homielab_ca_cert is defined and homielab_ca_cert | length > 0
-  notify: restart k3s
-  tags: [registry]
-
-- name: Configure K3s containerd registry mirror for Gitea
-  ansible.builtin.copy:
-    dest: /etc/rancher/k3s/registries.yaml
-    content: |
-      mirrors:
-        {{ _gitea_registry_host }}:
-          endpoint:
-      {% if homielab_ca_cert is defined and homielab_ca_cert | length > 0 %}
-            - "https://{{ _gitea_registry_host }}"
-      configs:
-        "{{ _gitea_registry_host }}":
-          tls:
-            ca_file: /etc/rancher/k3s/homielab-ca.crt
-      {% else %}
-            - "http://{{ _gitea_registry_host }}"
-      {% endif %}
-    owner: root
-    group: root
-    mode: "0644"
-  notify: restart k3s
-  tags: [registry]
 
 # --- Weekly containerd image prune (matches Debian common role) -------------
 - name: Install prune-containerd-images.service unit
@@ -380,7 +335,11 @@
 # enough since CachyOS tracks Arch packages closely. /etc/os-release is a
 # regular file here (shadows /usr/lib/os-release, which stays CachyOS);
 # pacman may restore it on a cachyos-release update — this task re-asserts
-# on every prepare run. Our own automation is unaffected: everything keys on
+# on every prepare run. 2026-12-29: cachyos-hooks resets it whenever the
+# filesystem package or the hooks are updated, and that is harmless: Wazuh
+# 4.14.12 scans ID=cachyos too, and on every Arch-family host, real Arch
+# included, it only reports PyPI packages, no pacman ones. No need to chase
+# the ID after an update. Our own automation is unaffected: everything keys on
 # ansible_os_family "Archlinux", which both IDs resolve to.
 - name: Masquerade os-release as Arch (Wazuh vuln-feed mapping)
   ansible.builtin.copy:

@@ -61,7 +61,7 @@ RULES = [(re.compile(rx), S[step]) for rx, step in [
     (r"skipped — octoprint is printing", "skipped · printing"),
     (r"release_upgrade needs|one window mode", "pre-flight checks"),
     (r"fail \(no reboot\)|^hold tailscale", "PVE release upgrade"),
-    (r"resolve gitea registry", "verifying"),
+    (r"resolve cluster service hostname", "verifying"),
     (r"valheim", "warning Valheim players"),
     (r"^reboot pending", "done · reboot pending"),
     (r"power off|powered off", "powering off"),

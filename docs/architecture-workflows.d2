@@ -524,12 +524,11 @@ rebuild_flow: "6 · Full rebuild workflow (make nuke && make all)" {
     |
   }
 
-  apps: make monitoring + gitea + forgejo + argocd {
+  apps: make monitoring + forgejo + argocd {
     shape: step
     style.fill: "#90CAF9"
     label: |md
       04-deploy-monitoring.yml
-      05-deploy-gitea.yml
       06-deploy-forgejo.yml
       07-deploy-argocd.yml
       + Image Updater + eve-tracker apps

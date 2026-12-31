@@ -34,10 +34,6 @@ r2_secret_access_key: "your-r2-secret-access-key"
 b2_key_id: "your-b2-key-id"
 b2_application_key: "your-b2-application-key"
 
-# Gitea service admin (auto-created on fresh install)
-gitea_admin_user: "mygiteaadmin"
-gitea_admin_password: "changeme-use-a-real-password"
-gitea_admin_email: "admin@example.com"
 
 # Forgejo service admin (auto-created on fresh install)
 forgejo_admin_user: "forgejo_admin"
@@ -126,3 +122,6 @@ amp_monitor_password: "changeme-use-a-real-password"
 odin_omlx_api_key: "CHANGEME-64-hex"
 # odin key gateway client key for Open WebUI
 odin_gateway_key_openwebui: "CHANGEME-64-hex"
+
+# Pi-hole web UI password (playbook 47, at least 16 characters)
+pihole_admin_password: "CHANGEME"

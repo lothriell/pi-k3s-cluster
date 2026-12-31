@@ -48,18 +48,6 @@ trivy:
   ignoreUnfixed: true
   severity: "CRITICAL,HIGH,MEDIUM"
 
-  # Gitea container registry is HTTP-only. Without this, Trivy tries HTTPS
-  # and fails with TLS handshake errors.
-  insecureRegistries:
-    gitea: "gitea-http.gitea.svc.cluster.local:3000"
-
-  # Map the external hostname used in image refs to the in-cluster service
-  # so the Trivy server can pull images without depending on CoreDNS NodeHosts
-  # or MetalLB VIP routing.
-  registry:
-    mirror:
-      "gitea.<local_domain>": "gitea-http.gitea.svc.cluster.local:3000"
-
   # Trivy server resources and storage
   server:
     resources:

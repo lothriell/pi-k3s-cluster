@@ -2,7 +2,7 @@
 # Playbook 12: Restore Longhorn volumes from R2 backups on a fresh cluster.
 #
 # Runs between `make longhorn` and the per-app deploys (`make monitoring`,
-# `make gitea`, `make open-webui`, eve-tracker ArgoCD sync). The goal: when
+# `make forgejo`, `make open-webui`, eve-tracker ArgoCD sync). The goal: when
 # Helm/ArgoCD/kubectl later applies an app that expects a PVC named
 # `<ns>/<name>`, it finds the PVC already there, pre-populated with the data
 # from the last R2 backup. Helm installs use `--take-ownership` to adopt the
@@ -43,11 +43,6 @@
     # the live cluster 2026-08-30 (DR-5 prep; the old list still had
     # eve-tracker-dev and 1Gi eve volumes — 4 services missing entirely).
     restore_targets:
-      - namespace: gitea
-        pvc: gitea-shared-storage
-        size: 10Gi
-        access_mode: ReadWriteOnce
-        storage_class: longhorn
       - namespace: forgejo
         pvc: gitea-shared-storage
         size: 10Gi

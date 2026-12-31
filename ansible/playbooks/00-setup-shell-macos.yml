@@ -11,6 +11,7 @@
 #   - dotfiles/zshrc → ~/.zshrc
 #   - dotfiles/oh-my-posh/atomic.omp.json → ~/.config/oh-my-posh/themes/
 #   - dotfiles/ghostty/config → ~/.config/ghostty/config
+#   - dotfiles/ghostty/xterm-ghostty.terminfo → ~/.terminfo (compiled)
 #
 # Backs up any existing user files to ~/.zshrc.pre-bootstrap-<timestamp>.
 #
@@ -234,6 +235,19 @@
       become_user: "{{ item }}"
       loop: "{{ shell_users }}"
       tags: [ghostty]
+
+    # SSH from Ghostty sends TERM=xterm-ghostty. Without this entry zsh can't redraw its
+    # line: duplicated text, vanishing prompt (odin, 2026-12-29). /usr/bin/tic = the
+    # system ncurses, whose hashed dirs (78/ = "x") the system zsh reads.
+    - name: Install the xterm-ghostty terminfo entry
+      ansible.builtin.command:
+        cmd: /usr/bin/tic -x -o {{ user_homes[item] }}/.terminfo -
+        stdin: "{{ lookup('file', dotfiles_dir + '/ghostty/xterm-ghostty.terminfo') }}"
+        creates: "{{ user_homes[item] }}/.terminfo/78/xterm-ghostty"
+      become: true
+      become_user: "{{ item }}"
+      loop: "{{ shell_users }}"
+      tags: [ghostty, terminfo]
 
     - name: Summary
       ansible.builtin.debug:

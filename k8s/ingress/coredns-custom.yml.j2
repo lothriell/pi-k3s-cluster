@@ -5,9 +5,10 @@
 # Two pieces (K3s imports `*.override` inside its `.:53` block and `*.server` as
 # extra server blocks — https://docs.k3s.io/advanced#coredns-custom-configuration-imports):
 #
-#   *.override  rewrites for names that must stay IN-cluster (gitea registry pulls,
-#               authentik OIDC issuer) — the Traefik VIP would be the wrong answer.
-#   *.server    a dedicated `{{ local_domain }}` zone that forwards to Pi-hole (athena).
+#   *.override  rewrites for names that must stay IN-cluster (authentik
+#               OIDC issuer) — the Traefik VIP would be the wrong answer.
+#   *.server    a dedicated `{{ local_domain }}` zone that forwards to Pi-hole (`pihole_ip`, playbook 47;
+#               its pods resolve upstream directly, so no loop).
 #               Without it CoreDNS forwards to the node's resolv.conf list, which is
 #               MagicDNS (correct) + the UCG gateway (NXDOMAIN for this domain) chosen
 #               at random → each replica negative-caches different names (found
@@ -22,7 +23,6 @@ metadata:
   namespace: kube-system
 data:
   {{ local_domain | replace('.', '-') }}.override: |
-    rewrite name gitea.{{ local_domain }} gitea-http.gitea.svc.cluster.local
     rewrite name authentik.{{ local_domain }} authentik-server.authentik.svc.cluster.local
   {{ local_domain | replace('.', '-') }}.server: |
     {{ local_domain }}:53 {
@@ -33,5 +33,5 @@ data:
           pods insecure
           fallthrough in-addr.arpa ip6.arpa
         }
-        forward . {{ sff_athena_ip }}
+        forward . {{ pihole_ip }}
     }
